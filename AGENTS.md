@@ -17,5 +17,4 @@
 
 ## Go tests
 
-- Use the `Test_` prefix for test functions.
-- Separate descriptive parts of test names with underscores.
+- Use the `Test_` prefix followed by a PascalCase test name.
