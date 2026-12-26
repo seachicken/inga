@@ -99,3 +99,11 @@ func (w *Workspace) Impact(path string, start, end int) []string {
 	}
 	return w.references.Impact(changed)
 }
+
+// ReplaceAnalysis indexes an already analyzed source file.
+func (w *Workspace) ReplaceAnalysis(path string, analysis analyzer.Analysis) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.references.Replace(path, analysis.References)
+	w.symbols[path] = append([]analyzer.Symbol(nil), analysis.Symbols...)
+}

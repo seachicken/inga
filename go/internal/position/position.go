@@ -28,3 +28,21 @@ func UTF16Range(content string, start, end int) (int, int, error) {
 	}
 	return 0, 0, fmt.Errorf("invalid line range")
 }
+
+// ByteRange converts one-based source lines to byte offsets.
+func ByteRange(content string, start, end int) (int, int, error) {
+	lines := strings.Split(content, "\n")
+	if start < 1 || end < start || end > len(lines) {
+		return 0, 0, fmt.Errorf("invalid line range %d-%d", start, end)
+	}
+	first := 0
+	for _, line := range lines[:start-1] {
+		first += len(line) + 1
+	}
+	last := first
+	for _, line := range lines[start-1 : end-1] {
+		last += len(line) + 1
+	}
+	last += len(strings.TrimSuffix(lines[end-1], "\r"))
+	return first, last, nil
+}

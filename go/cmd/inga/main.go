@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/seachicken/inga/go/internal/analyzer"
 	"github.com/seachicken/inga/go/internal/diff"
 	"github.com/seachicken/inga/go/internal/index"
 	"github.com/seachicken/inga/go/internal/parser"
@@ -44,33 +45,59 @@ func run(root, home, patch string, stdin io.Reader, stdout io.Writer) error {
 		return err
 	}
 	workspace := index.NewWorkspace(root)
-	process, err := parser.StartLanguage(context.Background(), os.Stderr, home, source.Java)
-	if err != nil {
-		return err
+	hasGo, hasJava := false, false
+	for _, changed := range ranges {
+		switch filepath.Ext(changed.Path) {
+		case ".go":
+			hasGo = true
+		case ".java":
+			hasJava = true
+		}
 	}
-	defer process.Close()
+	if hasGo {
+		analyses, err := analyzer.GoPackages(root)
+		if err != nil {
+			return err
+		}
+		for path, analysis := range analyses {
+			workspace.ReplaceAnalysis(path, analysis)
+		}
+	}
+	if hasJava {
+		process, err := parser.StartLanguage(context.Background(), os.Stderr, home, source.Java)
+		if err != nil {
+			return err
+		}
+		defer process.Close()
 
-	for _, file := range files {
-		if file.Language != source.Java {
-			continue
+		for _, file := range files {
+			if file.Language != source.Java {
+				continue
+			}
+			if err := workspace.Update(file.Path, func(path string) (json.RawMessage, error) {
+				return process.ParseFile(source.Java, path, nil)
+			}); err != nil {
+				return fmt.Errorf("index %s: %w", file.Path, err)
+			}
 		}
-		if err := workspace.Update(file.Path, func(path string) (json.RawMessage, error) {
-			return process.ParseFile(source.Java, path, nil)
-		}); err != nil {
-			return fmt.Errorf("index %s: %w", file.Path, err)
-		}
+
 	}
 
 	affected := make(map[string]struct{})
 	for _, changed := range ranges {
-		if filepath.Ext(changed.Path) != ".java" || !filepath.IsLocal(changed.Path) {
+		extension := filepath.Ext(changed.Path)
+		if (extension != ".java" && extension != ".go") || !filepath.IsLocal(changed.Path) {
 			continue
 		}
 		content, err := os.ReadFile(filepath.Join(root, changed.Path))
 		if err != nil {
 			return err
 		}
-		start, end, err := position.UTF16Range(string(content), changed.Start, changed.End)
+		rangeOffsets := position.UTF16Range
+		if extension == ".go" {
+			rangeOffsets = position.ByteRange
+		}
+		start, end, err := rangeOffsets(string(content), changed.Start, changed.End)
 		if err != nil {
 			return err
 		}
