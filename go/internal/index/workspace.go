@@ -7,21 +7,28 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/seachicken/inga/go/internal/analyzer"
+	"github.com/seachicken/inga/go/internal/ast"
 )
 
 // Workspace updates cached ASTs when source contents change.
 type Workspace struct {
-	mu     sync.Mutex
-	root   string
-	index  *Index
-	hashes map[string][sha256.Size]byte
+	mu         sync.Mutex
+	root       string
+	index      *Index
+	hashes     map[string][sha256.Size]byte
+	references *References
+	symbols    map[string][]analyzer.Symbol
 }
 
 func NewWorkspace(root string) *Workspace {
 	return &Workspace{
-		root:   root,
-		index:  New(),
-		hashes: make(map[string][sha256.Size]byte),
+		root:       root,
+		index:      New(),
+		hashes:     make(map[string][sha256.Size]byte),
+		references: NewReferences(),
+		symbols:    make(map[string][]analyzer.Symbol),
 	}
 }
 
@@ -47,6 +54,8 @@ func (w *Workspace) Update(path string, parse func(string) (json.RawMessage, err
 	content, err := os.ReadFile(absolute)
 	if os.IsNotExist(err) {
 		w.index.Remove(path)
+		w.references.Replace(path, nil)
+		delete(w.symbols, path)
 		delete(w.hashes, path)
 		return nil
 	}
@@ -58,12 +67,35 @@ func (w *Workspace) Update(path string, parse func(string) (json.RawMessage, err
 	if previous, ok := w.hashes[path]; ok && previous == hash {
 		return nil
 	}
-	ast, err := parse(absolute)
+	data, err := parse(absolute)
 	if err != nil {
 		return err
 	}
 
-	w.index.Replace(path, ast)
+	var analysis analyzer.Analysis
+	if filepath.Ext(path) == ".java" {
+		root, err := ast.Decode(data)
+		if err != nil {
+			return err
+		}
+		analysis = analyzer.Java(root)
+	}
+	w.index.Replace(path, data)
+	w.references.Replace(path, analysis.References)
+	w.symbols[path] = analysis.Symbols
 	w.hashes[path] = hash
 	return nil
+}
+
+// Impact returns the symbols affected by a changed source range.
+func (w *Workspace) Impact(path string, start, end int) []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var changed []string
+	for _, symbol := range w.symbols[path] {
+		if symbol.Start <= end && symbol.End >= start {
+			changed = append(changed, symbol.ID)
+		}
+	}
+	return w.references.Impact(changed)
 }
