@@ -107,3 +107,28 @@ func (w *Workspace) ReplaceAnalysis(path string, analysis analyzer.Analysis) {
 	w.references.Replace(path, analysis.References)
 	w.symbols[path] = append([]analyzer.Symbol(nil), analysis.Symbols...)
 }
+
+// LocatedSymbol identifies a declaration within the workspace.
+type LocatedSymbol struct {
+	Path   string
+	Symbol analyzer.Symbol
+}
+
+// Locations returns declarations for the requested symbols.
+func (w *Workspace) Locations(ids []string) []LocatedSymbol {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	var result []LocatedSymbol
+	for path, symbols := range w.symbols {
+		for _, symbol := range symbols {
+			if wanted[symbol.ID] {
+				result = append(result, LocatedSymbol{Path: path, Symbol: symbol})
+			}
+		}
+	}
+	return result
+}

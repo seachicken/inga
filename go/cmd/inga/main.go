@@ -16,6 +16,7 @@ import (
 	"github.com/seachicken/inga/go/internal/index"
 	"github.com/seachicken/inga/go/internal/parser"
 	"github.com/seachicken/inga/go/internal/position"
+	"github.com/seachicken/inga/go/internal/report"
 	"github.com/seachicken/inga/go/internal/server"
 	"github.com/seachicken/inga/go/internal/source"
 )
@@ -24,11 +25,24 @@ func main() {
 	root := flag.String("root-path", ".", "source workspace")
 	home := flag.String("inga-home", os.Getenv("INGA_HOME"), "Inga parser installation")
 	patch := flag.String("diff", "-", "Git diff or - for stdin")
+	outputPath := flag.String("output-path", ".inga", "report directory")
+	flag.String("temp-path", ".inga", "temporary directory")
+	flag.String("include", "", "include patterns")
+	flag.String("exclude", "", "exclude patterns")
 	mode := flag.String("mode", "cli", "cli or server")
 	flag.Parse()
 	var err error
 	if *mode == "server" {
-		err = server.New(os.Stdin, os.Stdout).Run()
+		service := server.New(os.Stdin, os.Stdout)
+		service.OnInitialize = func() error { return report.Write(*outputPath, nil) }
+		service.OnDiffChanged = func(patch string) error {
+			_, results, err := analyze(*root, *home, strings.NewReader(patch))
+			if err != nil {
+				return err
+			}
+			return report.Write(*outputPath, results)
+		}
+		err = service.Run()
 	} else {
 		err = run(*root, *home, *patch, os.Stdin, os.Stdout)
 	}
@@ -43,14 +57,22 @@ func run(root, home, patch string, stdin io.Reader, stdout io.Writer) error {
 	if patch == "-" {
 		input = stdin
 	}
-	ranges, err := diff.Parse(input)
+	symbols, _, err := analyze(root, home, input)
 	if err != nil {
 		return err
+	}
+	return json.NewEncoder(stdout).Encode(symbols)
+}
+
+func analyze(root, home string, input io.Reader) ([]string, [][]report.Entry, error) {
+	ranges, err := diff.Parse(input)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	files, err := source.Discover(root, nil, nil)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	workspace := index.NewWorkspace(root)
 	hasGo, hasJava := false, false
@@ -65,7 +87,7 @@ func run(root, home, patch string, stdin io.Reader, stdout io.Writer) error {
 	if hasGo {
 		analyses, err := analyzer.GoPackages(root)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		for path, analysis := range analyses {
 			workspace.ReplaceAnalysis(path, analysis)
@@ -74,7 +96,7 @@ func run(root, home, patch string, stdin io.Reader, stdout io.Writer) error {
 	if hasJava {
 		process, err := parser.StartLanguage(context.Background(), os.Stderr, home, source.Java)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		defer process.Close()
 
@@ -85,13 +107,14 @@ func run(root, home, patch string, stdin io.Reader, stdout io.Writer) error {
 			if err := workspace.Update(file.Path, func(path string) (json.RawMessage, error) {
 				return process.ParseFile(source.Java, path, nil)
 			}); err != nil {
-				return fmt.Errorf("index %s: %w", file.Path, err)
+				return nil, nil, fmt.Errorf("index %s: %w", file.Path, err)
 			}
 		}
 
 	}
 
 	affected := make(map[string]struct{})
+	var results [][]report.Entry
 	for _, changed := range ranges {
 		extension := filepath.Ext(changed.Path)
 		if (extension != ".java" && extension != ".go") || !filepath.IsLocal(changed.Path) {
@@ -99,7 +122,7 @@ func run(root, home, patch string, stdin io.Reader, stdout io.Writer) error {
 		}
 		content, err := os.ReadFile(filepath.Join(root, changed.Path))
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		rangeOffsets := position.UTF16Range
 		if extension == ".go" {
@@ -107,10 +130,34 @@ func run(root, home, patch string, stdin io.Reader, stdout io.Writer) error {
 		}
 		start, end, err := rangeOffsets(string(content), changed.Start, changed.End)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
-		for _, symbol := range workspace.Impact(changed.Path, start, end) {
+		ids := workspace.Impact(changed.Path, start, end)
+		for _, symbol := range ids {
 			affected[symbol] = struct{}{}
+		}
+		origin := report.Position{Path: changed.Path, Line: changed.Start, Offset: 1}
+		var entries []report.Entry
+		for _, location := range workspace.Locations(ids) {
+			data, err := os.ReadFile(filepath.Join(root, location.Path))
+			if err != nil {
+				return nil, nil, err
+			}
+			line, column := position.LineColumn(string(data), location.Symbol.Position, filepath.Ext(location.Path) == ".java")
+			entries = append(entries, report.Entry{
+				Type: "entrypoint", Origin: origin,
+				Entrypoint: report.Position{Path: location.Path, Name: location.Symbol.Name, Line: line, Offset: column},
+				Service:    root,
+			})
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].Entrypoint.Path != entries[j].Entrypoint.Path {
+				return entries[i].Entrypoint.Path < entries[j].Entrypoint.Path
+			}
+			return entries[i].Entrypoint.Line < entries[j].Entrypoint.Line
+		})
+		if len(entries) > 0 {
+			results = append(results, entries)
 		}
 	}
 
@@ -119,5 +166,5 @@ func run(root, home, patch string, stdin io.Reader, stdout io.Writer) error {
 		symbols = append(symbols, symbol)
 	}
 	sort.Strings(symbols)
-	return json.NewEncoder(stdout).Encode(symbols)
+	return symbols, results, nil
 }

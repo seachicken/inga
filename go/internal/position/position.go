@@ -46,3 +46,25 @@ func ByteRange(content string, start, end int) (int, int, error) {
 	last += len(strings.TrimSuffix(lines[end-1], "\r"))
 	return first, last, nil
 }
+
+// LineColumn converts a parser offset to one-based source coordinates.
+func LineColumn(content string, offset int, utf16Offsets bool) (int, int) {
+	line, column := 1, 1
+	for _, character := range content {
+		if offset <= 0 {
+			break
+		}
+		width := len(string(character))
+		if utf16Offsets {
+			width = len(utf16.Encode([]rune{character}))
+		}
+		offset -= width
+		if character == '\n' {
+			line++
+			column = 1
+		} else {
+			column += width
+		}
+	}
+	return line, column
+}
