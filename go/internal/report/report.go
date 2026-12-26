@@ -37,7 +37,24 @@ func Write(directory string, results [][]Entry) error {
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(directory, ".report-*")
+	return writeFile(directory, "report.json", data)
+}
+
+func WriteState(directory string, position *Position) error {
+	data, err := json.Marshal(struct {
+		DidChange *Position `json:"didChange,omitempty"`
+	}{position})
+	if err != nil {
+		return err
+	}
+	return writeFile(directory, "state.json", data)
+}
+
+func writeFile(directory, name string, data []byte) error {
+	if err := os.MkdirAll(directory, 0755); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(directory, "."+name+"-*")
 	if err != nil {
 		return err
 	}
@@ -50,5 +67,5 @@ func Write(directory string, results [][]Entry) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(file.Name(), filepath.Join(directory, "report.json"))
+	return os.Rename(file.Name(), filepath.Join(directory, name))
 }

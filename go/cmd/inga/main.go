@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -34,13 +36,32 @@ func main() {
 	var err error
 	if *mode == "server" {
 		service := server.New(os.Stdin, os.Stdout)
-		service.OnInitialize = func() error { return report.Write(*outputPath, nil) }
-		service.OnDiffChanged = func(patch string) error {
+		var currentResults [][]report.Entry
+		var activeURI string
+		var activeLine int
+		service.OnInitialize = func() error {
+			if err := report.Write(*outputPath, nil); err != nil {
+				return err
+			}
+			return report.WriteState(*outputPath, nil)
+		}
+		service.OnDocumentChanged = func(uri string, line int) error {
+			activeURI, activeLine = uri, line
+			return report.WriteState(*outputPath, activePosition(*root, uri, line, currentResults))
+		}
+		service.OnDiffChanged = func(patch, uri string) error {
 			_, results, err := analyze(*root, *home, strings.NewReader(patch))
 			if err != nil {
 				return err
 			}
-			return report.Write(*outputPath, results)
+			if err := report.Write(*outputPath, results); err != nil {
+				return err
+			}
+			currentResults = results
+			if uri != "" && uri != activeURI {
+				activeURI, activeLine = uri, 0
+			}
+			return report.WriteState(*outputPath, activePosition(*root, activeURI, activeLine, currentResults))
 		}
 		err = service.Run()
 	} else {
@@ -167,4 +188,43 @@ func analyze(root, home string, input io.Reader) ([]string, [][]report.Entry, er
 	}
 	sort.Strings(symbols)
 	return symbols, results, nil
+}
+
+// activePosition matches the edited document to an origin in the current report.
+func activePosition(root, uri string, line int, results [][]report.Entry) *report.Position {
+	parsed, err := url.Parse(uri)
+	if err != nil || parsed.Scheme != "file" {
+		return nil
+	}
+	path := parsed.Path
+	if runtime.GOOS == "windows" && len(path) > 2 && path[0] == '/' && path[2] == ':' {
+		path = path[1:]
+	}
+	absoluteRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil
+	}
+	relative, err := filepath.Rel(absoluteRoot, filepath.FromSlash(path))
+	if err != nil {
+		return nil
+	}
+	relative = filepath.ToSlash(relative)
+	var selected *report.Position
+	distance := 0
+	for _, group := range results {
+		for _, entry := range group {
+			if entry.Origin.Path != relative {
+				continue
+			}
+			delta := entry.Origin.Line - line
+			if delta < 0 {
+				delta = -delta
+			}
+			if selected == nil || (line > 0 && delta < distance) {
+				position := entry.Origin
+				selected, distance = &position, delta
+			}
+		}
+	}
+	return selected
 }

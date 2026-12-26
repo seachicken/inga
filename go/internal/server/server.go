@@ -7,10 +7,11 @@ import (
 )
 
 type Server struct {
-	protocol      *Protocol
-	config        json.RawMessage
-	OnInitialize  func() error
-	OnDiffChanged func(string) error
+	protocol          *Protocol
+	config            json.RawMessage
+	OnInitialize      func() error
+	OnDiffChanged     func(string, string) error
+	OnDocumentChanged func(string, int) error
 }
 
 func New(input io.Reader, output io.Writer) *Server {
@@ -51,12 +52,36 @@ func (s *Server) handle(message Message) error {
 	case "inga/diffChanged":
 		var params struct {
 			Diff string `json:"diff"`
+			URI  string `json:"uri"`
 		}
 		if err := json.Unmarshal(message.Params, &params); err != nil {
 			return err
 		}
 		if s.OnDiffChanged != nil {
-			return s.OnDiffChanged(params.Diff)
+			return s.OnDiffChanged(params.Diff, params.URI)
+		}
+		return nil
+	case "textDocument/didChange":
+		var params struct {
+			TextDocument struct {
+				URI string `json:"uri"`
+			} `json:"textDocument"`
+			ContentChanges []struct {
+				Range *struct {
+					Start struct {
+						Line int `json:"line"`
+					} `json:"start"`
+				} `json:"range"`
+			} `json:"contentChanges"`
+		}
+		if err := json.Unmarshal(message.Params, &params); err != nil {
+			return err
+		}
+		if s.OnDocumentChanged != nil && len(params.ContentChanges) > 0 {
+			change := params.ContentChanges[len(params.ContentChanges)-1]
+			if change.Range != nil {
+				return s.OnDocumentChanged(params.TextDocument.URI, change.Range.Start.Line+1)
+			}
 		}
 		return nil
 	case "shutdown":
