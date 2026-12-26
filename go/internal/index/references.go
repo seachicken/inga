@@ -74,3 +74,33 @@ func (r *References) Callers(target string) []CallSite {
 	})
 	return sites
 }
+
+// Impact returns all symbols that can reach any changed symbol through
+// resolved calls, including the changed symbols themselves.
+func (r *References) Impact(changed []string) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	visited := make(map[string]struct{})
+	queue := make([]string, 0, len(changed))
+	for _, symbol := range changed {
+		if _, exists := visited[symbol]; !exists {
+			visited[symbol] = struct{}{}
+			queue = append(queue, symbol)
+		}
+	}
+
+	for head := 0; head < len(queue); head++ {
+		for _, sites := range r.targets[queue[head]] {
+			for _, site := range sites {
+				if _, exists := visited[site.Caller]; exists {
+					continue
+				}
+				visited[site.Caller] = struct{}{}
+				queue = append(queue, site.Caller)
+			}
+		}
+	}
+	sort.Strings(queue)
+	return queue
+}
