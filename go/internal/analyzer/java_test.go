@@ -32,7 +32,7 @@ func Test_JavaExtractsMethodsAndCalls(t *testing.T) {
 			{Caller: "demo.App.run", Target: "demo.Service.Service", Position: 50},
 		},
 	}
-	if !reflect.DeepEqual(got, want) {
+	if !reflect.DeepEqual(got.Analysis, want) {
 		t.Fatalf("got %#v; want %#v", got, want)
 	}
 }
@@ -99,5 +99,53 @@ func Test_JavaOverloadsUsesArgumentTypes(t *testing.T) {
 		if got := javaOverloads(candidates, test.arguments); !reflect.DeepEqual(got, test.want) {
 			t.Errorf("arguments %#v: got %v; want %v", test.arguments, got, test.want)
 		}
+	}
+}
+
+func Test_JavaExtractsClassHierarchy(t *testing.T) {
+	root, err := ast.Decode([]byte(`{"type":"COMPILATION_UNIT","children":[
+		{"type":"PACKAGE","packageName":"demo"},
+		{"type":"IMPORT","fqName":"example.Base"},
+		{"type":"CLASS","name":"Child","children":[
+			{"type":"IDENTIFIER","name":"Base"},
+			{"type":"METHOD","name":"run","fqName":"demo.Child.run","startPos":10,"endPos":40},
+			{"type":"METHOD","name":"hidden","fqName":"demo.Child.hidden","startPos":50,"endPos":60,"children":[{"type":"MODIFIERS","name":"PRIVATE"}]},
+			{"type":"METHOD","name":"staticMethod","fqName":"demo.Child.staticMethod","startPos":61,"endPos":70,"children":[{"type":"MODIFIERS","name":"STATIC"}]}
+		]}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []JavaClass{{ID: "demo.Child", Parent: "example.Base", Methods: []string{"demo.Child.run"}}}
+	if got := Java(root).Classes; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v; want %#v", got, want)
+	}
+}
+
+func Test_JavaHierarchyResolvesOverrides(t *testing.T) {
+	analyses := map[string]JavaAnalysis{
+		"Base.java":      {Classes: []JavaClass{{ID: "Base", Methods: []string{"Base.run", "Base.run-INT"}}}},
+		"Middle.java":    {Classes: []JavaClass{{ID: "Middle", Parent: "Base"}}},
+		"Child.java":     {Classes: []JavaClass{{ID: "Child", Parent: "Middle", Methods: []string{"Child.run-INT", "Child.run-java.lang.String"}}}},
+		"Unrelated.java": {Classes: []JavaClass{{ID: "Unrelated", Methods: []string{"Unrelated.run-INT"}}}},
+	}
+	want := []Reference{{Caller: "Base.run-INT", Target: "Child.run-INT"}}
+	if got := JavaHierarchy(analyses); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v; want %#v", got, want)
+	}
+}
+
+func Test_JavaHierarchyResolvesInheritedCalls(t *testing.T) {
+	analyses := map[string]JavaAnalysis{
+		"Base.java":   {Classes: []JavaClass{{ID: "Base", Methods: []string{"Base.work-INT", "Base.work-java.lang.String"}}}},
+		"Middle.java": {Classes: []JavaClass{{ID: "Middle", Parent: "Base"}}},
+		"Child.java": {Classes: []JavaClass{{ID: "Child", Parent: "Middle"}}, Calls: []JavaCall{
+			{Owner: "Child", Caller: "Child.handle", Name: "work", Arguments: []*ast.Node{{Type: "INT_LITERAL"}}, Position: 15},
+			{Owner: "Child", Caller: "Child.handle", Name: "unknown", Position: 20},
+		}},
+	}
+	want := []Reference{{Caller: "Child.handle", Target: "Base.work-INT", Position: 15}}
+	if got := JavaHierarchy(analyses); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v; want %#v", got, want)
 	}
 }

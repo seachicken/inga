@@ -14,21 +14,24 @@ import (
 
 // Workspace updates cached ASTs when source contents change.
 type Workspace struct {
-	mu         sync.Mutex
-	root       string
-	index      *Index
-	hashes     map[string][sha256.Size]byte
-	references *References
-	symbols    map[string][]analyzer.Symbol
+	mu                 sync.Mutex
+	root               string
+	index              *Index
+	hashes             map[string][sha256.Size]byte
+	references         *References
+	symbols            map[string][]analyzer.Symbol
+	javaAnalyses       map[string]analyzer.JavaAnalysis
+	javaHierarchyDirty bool
 }
 
 func NewWorkspace(root string) *Workspace {
 	return &Workspace{
-		root:       root,
-		index:      New(),
-		hashes:     make(map[string][sha256.Size]byte),
-		references: NewReferences(),
-		symbols:    make(map[string][]analyzer.Symbol),
+		root:         root,
+		index:        New(),
+		hashes:       make(map[string][sha256.Size]byte),
+		references:   NewReferences(),
+		symbols:      make(map[string][]analyzer.Symbol),
+		javaAnalyses: make(map[string]analyzer.JavaAnalysis),
 	}
 }
 
@@ -57,6 +60,8 @@ func (w *Workspace) Update(path string, parse func(string) (json.RawMessage, err
 		w.references.Replace(path, nil)
 		delete(w.symbols, path)
 		delete(w.hashes, path)
+		delete(w.javaAnalyses, path)
+		w.javaHierarchyDirty = true
 		return nil
 	}
 	if err != nil {
@@ -78,7 +83,10 @@ func (w *Workspace) Update(path string, parse func(string) (json.RawMessage, err
 		if err != nil {
 			return err
 		}
-		analysis = analyzer.Java(root)
+		javaAnalysis := analyzer.Java(root)
+		analysis = javaAnalysis.Analysis
+		w.javaAnalyses[path] = javaAnalysis
+		w.javaHierarchyDirty = true
 	}
 	w.index.Replace(path, data)
 	w.references.Replace(path, analysis.References)
@@ -91,6 +99,10 @@ func (w *Workspace) Update(path string, parse func(string) (json.RawMessage, err
 func (w *Workspace) Impact(path string, start, end int) []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.javaHierarchyDirty {
+		w.references.Replace("", analyzer.JavaHierarchy(w.javaAnalyses))
+		w.javaHierarchyDirty = false
+	}
 	var changed []string
 	for _, symbol := range w.symbols[path] {
 		if symbol.Start <= end && symbol.End >= start {

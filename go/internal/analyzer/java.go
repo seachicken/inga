@@ -1,4 +1,3 @@
-// Package analyzer extracts symbols and references from language-specific ASTs.
 package analyzer
 
 import (
@@ -7,28 +6,17 @@ import (
 	"github.com/seachicken/inga/go/internal/ast"
 )
 
-type Symbol struct {
-	ID       string
-	Name     string
-	Start    int
-	End      int
-	Position int
-}
-
-type Reference struct {
-	Caller   string
-	Target   string
-	Position int
-}
-
-type Analysis struct {
-	Symbols    []Symbol
-	References []Reference
+type JavaAnalysis struct {
+	Analysis
+	Classes []JavaClass
+	Calls   []JavaCall
 }
 
 // Java extracts methods, fields and resolved references from the parser AST.
-func Java(root *ast.Node) Analysis {
-	var result Analysis
+func Java(root *ast.Node) JavaAnalysis {
+	var result JavaAnalysis
+	var packageName string
+	imports := make(map[string]string)
 	var visit func(*ast.Node, *ast.Node, string, string, map[string][]string)
 	visit = func(node, parent *ast.Node, owner, caller string, methods map[string][]string) {
 		if node == nil {
@@ -38,6 +26,11 @@ func Java(root *ast.Node) Analysis {
 			for _, child := range node.Children {
 				if child != nil && child.Type == "PACKAGE" {
 					owner = child.PackageName
+					packageName = owner
+				}
+				if child != nil && child.Type == "IMPORT" && child.QualifiedName != "" {
+					name := child.QualifiedName[strings.LastIndex(child.QualifiedName, ".")+1:]
+					imports[name] = child.QualifiedName
 				}
 			}
 		}
@@ -48,10 +41,17 @@ func Java(root *ast.Node) Analysis {
 			owner += node.Name
 			caller = ""
 			methods = make(map[string][]string)
+			class := JavaClass{ID: owner, Parent: javaSuperclass(node, packageName, imports)}
 			for _, child := range node.Children {
 				if child != nil && child.Type == "METHOD" && child.QualifiedName != "" && child.End >= child.Start {
 					methods[child.Name] = append(methods[child.Name], child.QualifiedName)
+					if child.Name != node.Name && javaVirtualMethod(child) {
+						class.Methods = append(class.Methods, child.QualifiedName)
+					}
 				}
+			}
+			if node.Name != "" {
+				result.Classes = append(result.Classes, class)
 			}
 		}
 		if node.End >= node.Start {
@@ -75,6 +75,9 @@ func Java(root *ast.Node) Analysis {
 					selector := node.Children[0]
 					if selector != nil && selector.Type == "IDENTIFIER" && selector.Name != "this" && selector.Name != "super" {
 						targets = javaOverloads(methods[selector.Name], node.Children[1:])
+						if len(targets) == 0 && owner != "" {
+							result.Calls = append(result.Calls, JavaCall{Owner: owner, Caller: caller, Name: selector.Name, Arguments: node.Children[1:], Position: node.Position})
+						}
 					}
 				}
 				for _, target := range targets {
@@ -168,4 +171,126 @@ func javaArgumentType(argument *ast.Node) string {
 		}
 	}
 	return ""
+}
+
+type JavaClass struct {
+	ID      string
+	Parent  string
+	Methods []string
+}
+
+type JavaCall struct {
+	Owner     string
+	Caller    string
+	Name      string
+	Arguments []*ast.Node
+	Position  int
+}
+
+func javaSuperclass(node *ast.Node, packageName string, imports map[string]string) string {
+	if node.Type != "CLASS" {
+		return ""
+	}
+	for _, child := range node.Children {
+		if child == nil {
+			continue
+		}
+		switch child.Type {
+		case "MODIFIERS", "TYPE_PARAMETER":
+			continue
+		case "IDENTIFIER", "MEMBER_SELECT", "PARAMETERIZED_TYPE":
+			name := javaTypeName(child)
+			if name == "" || strings.Contains(name, ".") {
+				return name
+			}
+			if imported := imports[name]; imported != "" {
+				return imported
+			}
+			if packageName != "" {
+				return packageName + "." + name
+			}
+			return name
+		default:
+			return ""
+		}
+	}
+	return ""
+}
+
+func javaTypeName(node *ast.Node) string {
+	if node.QualifiedName != "" {
+		return node.QualifiedName
+	}
+	switch node.Type {
+	case "PARAMETERIZED_TYPE":
+		if len(node.Children) > 0 && node.Children[0] != nil {
+			return javaTypeName(node.Children[0])
+		}
+	case "MEMBER_SELECT":
+		if len(node.Children) > 0 && node.Children[0] != nil {
+			return javaTypeName(node.Children[0]) + "." + node.Name
+		}
+	}
+	return node.Name
+}
+
+func javaVirtualMethod(node *ast.Node) bool {
+	for _, child := range node.Children {
+		if child != nil && child.Type == "MODIFIERS" {
+			for _, modifier := range strings.FieldsFunc(child.Name, func(r rune) bool { return r == ',' || r == ' ' || r == '|' }) {
+				if modifier == "STATIC" || modifier == "PRIVATE" {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// JavaHierarchy resolves inherited calls and conservative virtual dispatch
+// between project classes, after all source files have been indexed.
+func JavaHierarchy(analyses map[string]JavaAnalysis) []Reference {
+	classes := make(map[string]JavaClass)
+	for _, analysis := range analyses {
+		for _, class := range analysis.Classes {
+			classes[class.ID] = class
+		}
+	}
+	var references []Reference
+	for _, class := range classes {
+		for _, method := range class.Methods {
+			signature := strings.TrimPrefix(method, class.ID+".")
+			visited := map[string]bool{class.ID: true}
+			for parent := classes[class.Parent]; parent.ID != "" && !visited[parent.ID]; parent = classes[parent.Parent] {
+				visited[parent.ID] = true
+				for _, inherited := range parent.Methods {
+					if strings.TrimPrefix(inherited, parent.ID+".") == signature {
+						references = append(references, Reference{Caller: inherited, Target: method})
+					}
+				}
+			}
+		}
+	}
+	for _, analysis := range analyses {
+		for _, call := range analysis.Calls {
+			visited := map[string]bool{call.Owner: true}
+			for parent := classes[classes[call.Owner].Parent]; parent.ID != "" && !visited[parent.ID]; parent = classes[parent.Parent] {
+				visited[parent.ID] = true
+				var candidates []string
+				for _, method := range parent.Methods {
+					name := strings.SplitN(strings.TrimPrefix(method, parent.ID+"."), "-", 2)[0]
+					if name == call.Name {
+						candidates = append(candidates, method)
+					}
+				}
+				for _, target := range javaOverloads(candidates, call.Arguments) {
+					references = append(references, Reference{Caller: call.Caller, Target: target, Position: call.Position})
+				}
+				if len(candidates) > 0 {
+					break
+				}
+			}
+		}
+	}
+	return references
 }

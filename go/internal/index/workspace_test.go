@@ -76,3 +76,40 @@ func Test_ImpactUpdatesWithSource(t *testing.T) {
 		t.Fatalf("unexpected impact after edit: %v", got)
 	}
 }
+
+func Test_ImpactFollowsJavaInheritance(t *testing.T) {
+	root := t.TempDir()
+	workspace := NewWorkspace(root)
+	parse := func(path string) (json.RawMessage, error) { return os.ReadFile(path) }
+	write := func(path, contents string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, path), []byte(contents), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := workspace.Update(path, parse); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("Child.java", `{"type":"CLASS","name":"Child","children":[
+		{"type":"IDENTIFIER","name":"Base"},
+		{"type":"METHOD","name":"run","fqName":"Child.run","startPos":10,"endPos":40}
+	]}`)
+	write("Base.java", `{"type":"CLASS","name":"Base","children":[
+		{"type":"METHOD","name":"run","fqName":"Base.run","startPos":10,"endPos":40}
+	]}`)
+	write("Caller.java", `{"type":"METHOD","fqName":"Caller.call","startPos":10,"endPos":40,"children":[
+		{"type":"METHOD_INVOCATION","children":[{"type":"MEMBER_SELECT","fqName":"Base.run"}]}
+	]}`)
+	if got := workspace.Impact("Child.java", 20, 25); len(got) != 3 || got[0] != "Base.run" || got[1] != "Caller.call" || got[2] != "Child.run" {
+		t.Fatalf("unexpected virtual dispatch impact: %v", got)
+	}
+	if err := os.Remove(filepath.Join(root, "Base.java")); err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.Update("Base.java", parse); err != nil {
+		t.Fatal(err)
+	}
+	if got := workspace.Impact("Child.java", 20, 25); len(got) != 1 || got[0] != "Child.run" {
+		t.Fatalf("stale inheritance impact: %v", got)
+	}
+}
