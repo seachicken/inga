@@ -23,7 +23,7 @@ func Test_ServerLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, expected := range []string{
-		`{"capabilities":{"textDocumentSync":{"change":2,"save":false}}}`,
+		`{"capabilities":{"textDocumentSync":{"openClose":false,"change":2,"save":false}}}`,
 		`{"modulePaths":[]}`,
 		`null`,
 	} {

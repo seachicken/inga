@@ -16,7 +16,7 @@ type Server struct {
 func New(input io.Reader, output io.Writer) *Server {
 	return &Server{
 		protocol: NewProtocol(input, output),
-		config:   json.RawMessage(`{}`),
+		config:   json.RawMessage(`{"servers":[]}`),
 	}
 }
 
@@ -47,7 +47,7 @@ func (s *Server) handle(message Message) error {
 				return err
 			}
 		}
-		result = json.RawMessage(`{"capabilities":{"textDocumentSync":{"change":2,"save":false}}}`)
+		result = json.RawMessage(`{"capabilities":{"textDocumentSync":{"openClose":false,"change":2,"save":false}}}`)
 	case "inga/diffChanged":
 		var params struct {
 			Diff string `json:"diff"`
