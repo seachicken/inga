@@ -2,7 +2,7 @@ name: Build and push Docker images
 
 on:
   push:
-    tags: [ 'v*' ]
+    tags: [ 'v*', '!v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+' ]
   workflow_dispatch:
 
 env:
