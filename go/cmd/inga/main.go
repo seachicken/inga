@@ -16,6 +16,7 @@ import (
 	"github.com/seachicken/inga/go/internal/index"
 	"github.com/seachicken/inga/go/internal/parser"
 	"github.com/seachicken/inga/go/internal/position"
+	"github.com/seachicken/inga/go/internal/server"
 	"github.com/seachicken/inga/go/internal/source"
 )
 
@@ -23,8 +24,15 @@ func main() {
 	root := flag.String("root-path", ".", "source workspace")
 	home := flag.String("inga-home", os.Getenv("INGA_HOME"), "Inga parser installation")
 	patch := flag.String("diff", "-", "Git diff or - for stdin")
+	mode := flag.String("mode", "cli", "cli or server")
 	flag.Parse()
-	if err := run(*root, *home, *patch, os.Stdin, os.Stdout); err != nil {
+	var err error
+	if *mode == "server" {
+		err = server.New(os.Stdin, os.Stdout).Run()
+	} else {
+		err = run(*root, *home, *patch, os.Stdin, os.Stdout)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
