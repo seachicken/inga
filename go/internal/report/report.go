@@ -3,8 +3,10 @@ package report
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 type Position struct {
@@ -48,6 +50,33 @@ func WriteState(directory string, position *Position) error {
 		return err
 	}
 	return writeFile(directory, "state.json", data)
+}
+
+func WriteProgress(directory string, analyzing bool) error {
+	data, err := json.Marshal(struct {
+		Analyzing bool `json:"analyzing"`
+	}{analyzing})
+	if err != nil {
+		return err
+	}
+	return writeFile(directory, "progress.json", data)
+}
+
+// TrackAnalysis publishes progress only for analyses that take at least 300 ms.
+func TrackAnalysis(directory string, analyze func() error) error {
+	return trackAnalysis(directory, 300*time.Millisecond, analyze)
+}
+
+func trackAnalysis(directory string, delay time.Duration, analyze func() error) error {
+	started := make(chan error, 1)
+	timer := time.AfterFunc(delay, func() {
+		started <- WriteProgress(directory, true)
+	})
+	analysisErr := analyze()
+	if timer.Stop() {
+		return analysisErr
+	}
+	return errors.Join(analysisErr, <-started, WriteProgress(directory, false))
 }
 
 func writeFile(directory, name string, data []byte) error {

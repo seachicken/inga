@@ -96,7 +96,7 @@ func Test_GoPackagesResolvesCrossPackageCalls(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	analyses, err := GoPackages(root)
+	analyses, err := GoPackages(root, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func Test_GoPackagesIncludesTests(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	analyses, err := GoPackages(root)
+	analyses, err := GoPackages(root, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func Test_GoPackagesResolvesInterfaceImplementations(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	analyses, err := GoPackages(root)
+	analyses, err := GoPackages(root, true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,24 +14,26 @@ import (
 
 // Workspace updates cached ASTs when source contents change.
 type Workspace struct {
-	mu                 sync.Mutex
-	root               string
-	index              *Index
-	hashes             map[string][sha256.Size]byte
-	references         *References
-	symbols            map[string][]analyzer.Symbol
-	javaAnalyses       map[string]analyzer.JavaAnalysis
-	javaHierarchyDirty bool
+	mu             sync.Mutex
+	root           string
+	index          *Index
+	hashes         map[string][sha256.Size]byte
+	references     *References
+	symbols        map[string][]analyzer.Symbol
+	javaAnalyses   map[string]analyzer.JavaAnalysis
+	kotlinAnalyses map[string]analyzer.KotlinAnalysis
+	hierarchyDirty bool
 }
 
 func NewWorkspace(root string) *Workspace {
 	return &Workspace{
-		root:         root,
-		index:        New(),
-		hashes:       make(map[string][sha256.Size]byte),
-		references:   NewReferences(),
-		symbols:      make(map[string][]analyzer.Symbol),
-		javaAnalyses: make(map[string]analyzer.JavaAnalysis),
+		root:           root,
+		index:          New(),
+		hashes:         make(map[string][sha256.Size]byte),
+		references:     NewReferences(),
+		symbols:        make(map[string][]analyzer.Symbol),
+		javaAnalyses:   make(map[string]analyzer.JavaAnalysis),
+		kotlinAnalyses: make(map[string]analyzer.KotlinAnalysis),
 	}
 }
 
@@ -61,7 +63,8 @@ func (w *Workspace) Update(path string, parse func(string) (json.RawMessage, err
 		delete(w.symbols, path)
 		delete(w.hashes, path)
 		delete(w.javaAnalyses, path)
-		w.javaHierarchyDirty = true
+		delete(w.kotlinAnalyses, path)
+		w.hierarchyDirty = true
 		return nil
 	}
 	if err != nil {
@@ -78,15 +81,23 @@ func (w *Workspace) Update(path string, parse func(string) (json.RawMessage, err
 	}
 
 	var analysis analyzer.Analysis
-	if filepath.Ext(path) == ".java" {
+	extension := filepath.Ext(path)
+	if extension == ".java" || extension == ".kt" {
 		root, err := ast.Decode(data)
 		if err != nil {
 			return err
 		}
-		javaAnalysis := analyzer.Java(root)
-		analysis = javaAnalysis.Analysis
-		w.javaAnalyses[path] = javaAnalysis
-		w.javaHierarchyDirty = true
+		if extension == ".java" {
+			javaAnalysis := analyzer.Java(root)
+			analysis = javaAnalysis.Analysis
+			w.javaAnalyses[path] = javaAnalysis
+			w.hierarchyDirty = true
+		} else {
+			kotlinAnalysis := analyzer.Kotlin(root)
+			analysis = kotlinAnalysis.Analysis
+			w.kotlinAnalyses[path] = kotlinAnalysis
+			w.hierarchyDirty = true
+		}
 	}
 	w.index.Replace(path, data)
 	w.references.Replace(path, analysis.References)
@@ -99,9 +110,10 @@ func (w *Workspace) Update(path string, parse func(string) (json.RawMessage, err
 func (w *Workspace) Impact(path string, start, end int) []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.javaHierarchyDirty {
-		w.references.Replace("", analyzer.JavaHierarchy(w.javaAnalyses))
-		w.javaHierarchyDirty = false
+	if w.hierarchyDirty {
+		references := append(analyzer.JavaHierarchy(w.javaAnalyses), analyzer.KotlinHierarchy(w.kotlinAnalyses)...)
+		w.references.Replace("", references)
+		w.hierarchyDirty = false
 	}
 	var changed []string
 	for _, symbol := range w.symbols[path] {

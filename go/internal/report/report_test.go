@@ -2,9 +2,11 @@ package report
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func Test_WriteReport(t *testing.T) {
@@ -23,5 +25,37 @@ func Test_WriteReport(t *testing.T) {
 	}
 	if result.Version != "0.2" || len(result.Results) != 1 || result.Results[0][0] != entry {
 		t.Fatalf("unexpected report: %#v", result)
+	}
+}
+
+func Test_TrackAnalysisSkipsFastWork(t *testing.T) {
+	directory := t.TempDir()
+	if err := trackAnalysis(directory, time.Hour, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(directory, "progress.json")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected progress file: %v", err)
+	}
+}
+
+func Test_TrackAnalysisClearsProgressOnFailure(t *testing.T) {
+	directory := t.TempDir()
+	failure := errors.New("analysis failed")
+	path := filepath.Join(directory, "progress.json")
+	err := trackAnalysis(directory, 0, func() error {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if data, err := os.ReadFile(path); err == nil && string(data) == `{"analyzing":true}` {
+				return failure
+			}
+			time.Sleep(time.Millisecond)
+		}
+		return errors.New("progress was not published")
+	})
+	if !errors.Is(err, failure) {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != `{"analyzing":false}` {
+		t.Fatalf("progress was not cleared: %s, %v", data, err)
 	}
 }

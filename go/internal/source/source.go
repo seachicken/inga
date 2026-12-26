@@ -13,6 +13,7 @@ import (
 type Language string
 
 const (
+	Go         Language = "go"
 	Java       Language = "java"
 	Kotlin     Language = "kotlin"
 	TypeScript Language = "typescript"
@@ -25,6 +26,8 @@ type File struct {
 
 func languageOf(name string) Language {
 	switch path.Ext(name) {
+	case ".go":
+		return Go
 	case ".java":
 		return Java
 	case ".kt":
@@ -82,6 +85,10 @@ func Discover(root string, include, exclude []string) ([]File, error) {
 func compilePatterns(patterns []string) ([]*regexp.Regexp, error) {
 	var compiled []*regexp.Regexp
 	for _, pattern := range patterns {
+		pattern = strings.TrimSpace(pattern)
+		if pattern == "" {
+			continue
+		}
 		// Legacy patterns allow '*' across directories and regex alternation.
 		pattern = strings.ReplaceAll(pattern, ".", "\\.")
 		pattern = strings.ReplaceAll(pattern, "*", ".+")

@@ -4,14 +4,21 @@ package ast
 import "encoding/json"
 
 type Node struct {
-	Type          string  `json:"type"`
-	Name          string  `json:"name"`
-	QualifiedName string  `json:"fqName"`
-	PackageName   string  `json:"packageName"`
-	Position      int     `json:"pos"`
-	Start         int     `json:"startPos"`
-	End           int     `json:"endPos"`
-	Children      []*Node `json:"children"`
+	Type          string     `json:"type"`
+	Name          string     `json:"name"`
+	QualifiedName string     `json:"fqName"`
+	PackageName   string     `json:"packageName"`
+	Position      int        `json:"pos"`
+	Start         int        `json:"startPos"`
+	End           int        `json:"endPos"`
+	Children      []*Node    `json:"children"`
+	TextOffset    int        `json:"textOffset"`
+	TextRange     *TextRange `json:"textRange"`
+}
+
+type TextRange struct {
+	Start int `json:"startOffset"`
+	End   int `json:"endOffset"`
 }
 
 func Decode(data []byte) (*Node, error) {

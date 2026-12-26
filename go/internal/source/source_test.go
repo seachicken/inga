@@ -11,7 +11,7 @@ func Test_DiscoverFiltersSourceFiles(t *testing.T) {
 	root := t.TempDir()
 	for _, name := range []string{
 		"app/index.js", "app/App.test.jsx", "app/pom.xml",
-		"src/main.java", "src/Main.kt", "src/index.ts",
+		"src/main.java", "src/Main.kt", "src/index.ts", "src/main.go", "src/main_test.go",
 		".git/ignored.ts", ".inga/generated.java",
 	} {
 		target := filepath.Join(root, name)
@@ -23,7 +23,7 @@ func Test_DiscoverFiltersSourceFiles(t *testing.T) {
 		}
 	}
 
-	got, err := Discover(root, []string{"app/**", "*.java", "*.kt", "*.ts"}, []string{"**/*.test.(js|jsx)"})
+	got, err := Discover(root, []string{"app/**", "*.java", "*.kt", "*.ts", "*.go"}, []string{"**/*.test.(js|jsx)", "*_test.go"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,6 +31,7 @@ func Test_DiscoverFiltersSourceFiles(t *testing.T) {
 		{Path: "app/index.js", Language: TypeScript},
 		{Path: "src/Main.kt", Language: Kotlin},
 		{Path: "src/index.ts", Language: TypeScript},
+		{Path: "src/main.go", Language: Go},
 		{Path: "src/main.java", Language: Java},
 	}
 	if !reflect.DeepEqual(got, want) {

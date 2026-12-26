@@ -83,7 +83,7 @@ func goSymbolID(object types.Object) string {
 
 // GoPackages type-checks Go packages under root and extracts references for
 // each source file using module-qualified symbol identities.
-func GoPackages(root string) (map[string]Analysis, error) {
+func GoPackages(root string, includeTests bool) (map[string]Analysis, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -91,7 +91,7 @@ func GoPackages(root string) (map[string]Analysis, error) {
 	config := &packages.Config{
 		Dir:   root,
 		Mode:  packages.LoadSyntax,
-		Tests: true,
+		Tests: includeTests,
 	}
 	loaded, err := packages.Load(config, "./...")
 	if err != nil {
