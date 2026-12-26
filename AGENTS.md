@@ -2,7 +2,8 @@
 
 ## Commits
 
-- Keep each commit small enough to review in roughly one 25-minute session.
+- Group related, focused commits into a batch that takes roughly 25 minutes to review.
+- Pause after each batch for user review.
 - When an AI coding agent contributes to a commit, append a Git co-author trailer for each contributing agent after a blank line in the commit message.
 - Use the agent's documented co-author name and email address.
 
