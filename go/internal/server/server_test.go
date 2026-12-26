@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"testing"
 )
 
@@ -34,5 +35,43 @@ func Test_ServerLifecycle(t *testing.T) {
 		if string(response.Result) != expected {
 			t.Fatalf("got %s; want %s", response.Result, expected)
 		}
+	}
+}
+
+func Test_ServerContinuesAfterAnalysisFailure(t *testing.T) {
+	var input, output bytes.Buffer
+	client := NewProtocol(&output, &input)
+	for _, message := range []Message{
+		{JSONRPC: "2.0", Method: "inga/diffChanged", Params: json.RawMessage(`{"diff":"broken"}`)},
+		{JSONRPC: "2.0", Method: "inga/diffChanged", Params: json.RawMessage(`{"diff":"valid"}`)},
+		{JSONRPC: "2.0", ID: json.RawMessage("1"), Method: "shutdown"},
+		{JSONRPC: "2.0", Method: "exit"},
+	} {
+		if err := client.Write(message); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := New(&input, &output)
+	calls := 0
+	service.OnDiffChanged = func(diff, _ string) error {
+		calls++
+		if diff == "broken" {
+			return errors.New("analysis failed")
+		}
+		return nil
+	}
+	if err := service.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("processed %d changes; want 2", calls)
+	}
+	log, err := client.Read()
+	if err != nil || log.Method != "window/logMessage" {
+		t.Fatalf("unexpected log: %+v, %v", log, err)
+	}
+	response, err := client.Read()
+	if err != nil || string(response.Result) != "null" {
+		t.Fatalf("unexpected shutdown: %+v, %v", response, err)
 	}
 }

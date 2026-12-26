@@ -34,7 +34,19 @@ func (s *Server) Run() error {
 			return nil
 		}
 		if err := s.handle(message); err != nil {
-			return err
+			if len(message.ID) != 0 {
+				return err
+			}
+			params, marshalErr := json.Marshal(struct {
+				Type    int    `json:"type"`
+				Message string `json:"message"`
+			}{Type: 1, Message: err.Error()})
+			if marshalErr != nil {
+				return marshalErr
+			}
+			if err := s.protocol.Write(Message{JSONRPC: "2.0", Method: "window/logMessage", Params: params}); err != nil {
+				return err
+			}
 		}
 	}
 }
