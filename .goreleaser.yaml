@@ -1,0 +1,32 @@
+version: 2
+
+project_name: inga
+
+builds:
+  - dir: go
+    main: ./cmd/inga
+    binary: inga
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+
+archives:
+  - formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - libs/*.jar
+      - LICENSE
+
+changelog:
+  use: github-native
+
+release:
+  prerelease: auto

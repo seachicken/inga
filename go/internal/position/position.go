@@ -1,0 +1,70 @@
+// Package position converts source line ranges to parser offsets.
+package position
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf16"
+)
+
+// UTF16Range converts one-based inclusive source lines to UTF-16 offsets,
+// using UTF-16 code units.
+func UTF16Range(content string, start, end int) (int, int, error) {
+	lines := strings.Split(content, "\n")
+	if start < 1 || end < start || end > len(lines) {
+		return 0, 0, fmt.Errorf("invalid line range %d-%d", start, end)
+	}
+	offset := 0
+	first := 0
+	for i, line := range lines[:end] {
+		if i+1 == start {
+			first = offset
+		}
+		if i+1 == end {
+			line = strings.TrimSuffix(line, "\r")
+			return first, offset + len(utf16.Encode([]rune(line))), nil
+		}
+		offset += len(utf16.Encode([]rune(line))) + 1
+	}
+	return 0, 0, fmt.Errorf("invalid line range")
+}
+
+// ByteRange converts one-based source lines to byte offsets.
+func ByteRange(content string, start, end int) (int, int, error) {
+	lines := strings.Split(content, "\n")
+	if start < 1 || end < start || end > len(lines) {
+		return 0, 0, fmt.Errorf("invalid line range %d-%d", start, end)
+	}
+	first := 0
+	for _, line := range lines[:start-1] {
+		first += len(line) + 1
+	}
+	last := first
+	for _, line := range lines[start-1 : end-1] {
+		last += len(line) + 1
+	}
+	last += len(strings.TrimSuffix(lines[end-1], "\r"))
+	return first, last, nil
+}
+
+// LineColumn converts a parser offset to one-based source coordinates.
+func LineColumn(content string, offset int, utf16Offsets bool) (int, int) {
+	line, column := 1, 1
+	for _, character := range content {
+		if offset <= 0 {
+			break
+		}
+		width := len(string(character))
+		if utf16Offsets {
+			width = len(utf16.Encode([]rune{character}))
+		}
+		offset -= width
+		if character == '\n' {
+			line++
+			column = 1
+		} else {
+			column += width
+		}
+	}
+	return line, column
+}
