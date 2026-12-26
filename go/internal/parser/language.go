@@ -76,7 +76,11 @@ func javaVersion(ctx context.Context, executable string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("detect Java version: %w: %s", err, output)
 	}
-	match := javaVersionPattern.FindStringSubmatch(string(output))
+	return parseJavaVersion(string(output))
+}
+
+func parseJavaVersion(output string) (int, error) {
+	match := javaVersionPattern.FindStringSubmatch(output)
 	if len(match) != 2 {
 		return 0, fmt.Errorf("unrecognized Java version: %s", output)
 	}

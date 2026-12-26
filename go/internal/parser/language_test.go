@@ -49,3 +49,21 @@ func Test_JavaParserJar(t *testing.T) {
 		}
 	}
 }
+
+func Test_ParseJavaVersion(t *testing.T) {
+	for _, test := range []struct {
+		output string
+		want   int
+	}{
+		{`openjdk version "21.0.2" 2024-01-16 LTS`, 21},
+		{`java version "17.0.8"`, 17},
+		{"openjdk version \"17.0.6\"\nOpenJDK Runtime Environment JBR-17.0.6", 17},
+		{`java version "1.8.0_442"`, 8},
+		{`openjdk version "25.0.1"`, 25},
+	} {
+		got, err := parseJavaVersion(test.output)
+		if err != nil || got != test.want {
+			t.Errorf("%q: got %d, %v; want %d", test.output, got, err, test.want)
+		}
+	}
+}
