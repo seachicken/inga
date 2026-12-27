@@ -1,12 +1,22 @@
 name: Scan Docker images
 
 on:
-  schedule:
-    - cron: '22 15 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Docker image tag (without runtime suffix)
+        default: latest
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+  security-events: write
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.actor }}/inga
+  IMAGE_NAME: ${{ github.repository }}
 
 jobs:
   build-and-scan-image:
@@ -14,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        target: [typescript, java]
+        suffix: ['', '-java-8', '-java-11', '-java-17', '-java-21', '-node']
 
     steps:
       - name: Checkout code
@@ -23,7 +33,7 @@ jobs:
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
-          image-ref: '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest-${{ matrix.target }}'
+          image-ref: '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ inputs.tag }}${{ matrix.suffix }}'
           format: 'sarif'
           output: 'trivy-results.sarif'
 

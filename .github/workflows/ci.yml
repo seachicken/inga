@@ -2,145 +2,60 @@ name: CI
 
 on:
   push:
-    branches:
-      - '*'
-    tags-ignore:
-      - '*'
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
-  test-java-21:
-    runs-on: ubuntu-latest
-
+  unit-test:
+    runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+      - name: Set up Go
+        uses: actions/setup-go@v6
         with:
-          fetch-depth: 0
-          submodules: recursive
-      - name: Set up JDK 21 for test fixtures
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Unit tests
+        working-directory: go
+        run: go test -v -race ./...
+
+  jvm-test:
+    name: ${{ matrix.suite }} (JDK ${{ matrix.java }})
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [integration, e2e]
+        java: ['17', '21']
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check out Spring Boot project fixture
+        if: matrix.suite == 'e2e'
+        run: |
+          git -c url.https://github.com/.insteadOf=git@github.com: \
+            submodule update --init -- test/fixtures/spring-boot-realworld-example-app
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
-          java-version: '21'
-          distribution: 'temurin'
-      - name: Compile test projects
-        run: |
-          (cd ./test/fixtures/general && mvn compile)
-          (cd ./test/plugin/spring/fixtures/general && mvn compile)
-      - name: Build Docker image for core
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: docker/core/Dockerfile
-          tags: inga-core
-      - name: Build Docker image
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: docker/java/Dockerfile
-          build-args: |
-            INGA_IMAGE=inga-core
-            JAVA_VERSION=21
-          tags: inga
-      - name: Build Docker image for test
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: .github/workflows/docker/Dockerfile
-          tags: test-inga
-      - name: Run tests
-        run: |
-          docker run test-inga -c "
-            ros -s fiveam -e \"
-              (ql:quickload :inga)
-              (handler-case (asdf:test-system :inga)
-                (error () (uiop:quit 1)))
-              (ql:quickload :inga/test-jvm-21)
-              (handler-case (asdf:test-system :inga/test-jvm-21)
-                (error () (uiop:quit 1)))\""
-
-  test-java-17:
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          submodules: recursive
-      - name: Set up JDK 17 for test fixtures
-        uses: actions/setup-java@v4
-        with:
-          java-version: '17'
-          distribution: 'temurin'
-      - name: Compile test projects
-        run: |
-          (cd ./test/fixtures/spring-boot-realworld-example-app && ./gradlew compileJava)
-          (cd ./test/fixtures/spring-tutorials/guava-modules && mvn compile)
-          (cd ./test/fixtures/spring-tutorials/lightrun && mvn compile)
-      - name: Build Docker image for core
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: docker/core/Dockerfile
-          tags: inga-core
-      - name: Build Docker image
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: docker/java/Dockerfile
-          build-args: |
-            INGA_IMAGE=inga-core
-            JAVA_VERSION=17
-          tags: inga
-      - name: Build Docker image for test
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: .github/workflows/docker/Dockerfile
-          tags: test-inga
-      - name: Run tests
-        run: |
-          docker run test-inga -c "
-            ros -s fiveam -e \"
-              (ql:quickload :inga)
-              (ql:quickload :inga/test-jvm-17)
-              (handler-case (asdf:test-system :inga/test-jvm-17)
-                (error () (uiop:quit 1)))\""
-
-  test-typescript:
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          submodules: recursive
-      - name: Build Docker image for core
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: docker/core/Dockerfile
-          tags: inga-core
-      - name: Build Docker image
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: ./docker/typescript/Dockerfile
-          build-args: |
-            INGA_IMAGE=inga-core
-          tags: inga
-      - name: Build Docker image for test
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: ./.github/workflows/docker/Dockerfile
-          tags: test-inga
-      - name: Run tests
-        run: |
-          docker run test-inga -c "
-            ros -s fiveam -e \"
-              (ql:quickload :inga)
-              (handler-case (asdf:test-system :inga)
-                (error () (uiop:quit 1)))
-              (ql:quickload :inga/test-node)
-              (handler-case (asdf:test-system :inga/test-node)
-                (error () (uiop:quit 1)))\""
-
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - name: Download JVM helpers
+        run: bash .github/workflows/scripts/download-jvm-helpers.sh ${{ matrix.java }}
+      - name: Integration tests
+        if: matrix.suite == 'integration'
+        working-directory: go
+        run: go test -v -race -tags=integration -run '^Test_Integration' ./...
+      - name: End-to-end tests
+        if: matrix.suite == 'e2e'
+        working-directory: go
+        run: go test -v -tags=e2e -run '^Test_E2E' ./cmd/inga

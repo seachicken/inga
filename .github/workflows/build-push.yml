@@ -1,203 +1,131 @@
 name: Build and push Docker images
 
 on:
-  push:
-    tags: [ 'v*', '!v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+' ]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Docker image tag (without runtime suffix)
+        default: latest
+        required: true
+        type: string
 
-env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.actor }}/inga
+permissions:
+  contents: read
+  packages: write
 
 jobs:
-  build-core:
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-      packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm]
-        include:
-          - os: ubuntu-latest
-            platform: linux/amd64
-          - os: ubuntu-24.04-arm
-            platform: linux/arm64
-    env:
-      DOCKER_BUILD_SUMMARY: false
-
-    steps:
-      - name: Prepare
-        run: |
-          PLATFORM=${{ matrix.platform }}
-          echo "PLATFORM_PAIR=${PLATFORM//\//-}" >> $GITHUB_ENV
-
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to the Container registry
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Extract Docker metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-
-      - name: Build and push by digest
-        id: build
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: ${{ matrix.platform }}
-          file: ./docker/core/Dockerfile
-          labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,"name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}",push-by-digest=true,name-canonical=true,push=true
-
-      - name: Export digest
-        run: |
-          mkdir -p ${{ runner.temp }}/digests
-          digest="${{ steps.build.outputs.digest }}"
-          touch "${{ runner.temp }}/digests/${digest#sha256:}"
-
-      - name: Upload digest
-        uses: actions/upload-artifact@v4
-        with:
-          name: digests-${{ env.PLATFORM_PAIR }}
-          path: ${{ runner.temp }}/digests/*
-          if-no-files-found: error
-          retention-days: 1
-
-  merge-core:
-    runs-on: ubuntu-latest
-    needs:
-      - build-core
-    steps:
-      - name: Download digests
-        uses: actions/download-artifact@v4
-        with:
-          path: ${{ runner.temp }}/digests
-          pattern: digests-*
-          merge-multiple: true
-
-      - name: Log in to the Container registry
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up Docker buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Extract Docker metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          flavor: onlatest=true
-          tags: |
-            type=semver,pattern={{version}}
-            type=sha
-
-      - name: Create manifest list and push
-        working-directory: ${{ runner.temp }}/digests
-        run: |
-          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s ' *)
-
   build:
-    runs-on: ubuntu-latest
-    needs:
-      - merge-core
-    permissions:
-      contents: read
-      packages: write
+    name: Build ${{ matrix.image }}
+    runs-on: ubuntu-24.04-arm
     strategy:
       fail-fast: false
       matrix:
-        target: [java-8, java-11, java-17, java-21, typescript]
-    env:
-      DOCKER_BUILD_SUMMARY: false
-
+        include:
+          - image: core
+            target: core
+            suffix: ''
+            java: '21'
+          - image: java-8
+            target: java
+            suffix: '-java-8'
+            java: '8'
+          - image: java-11
+            target: java
+            suffix: '-java-11'
+            java: '11'
+          - image: java-17
+            target: java
+            suffix: '-java-17'
+            java: '17'
+          - image: java-21
+            target: java
+            suffix: '-java-21'
+            java: '21'
+          - image: node
+            target: node
+            suffix: '-node'
+            java: '21'
     steps:
-      - name: Prepare
+      - uses: actions/checkout@v6
+      - name: Prepare image tags
+        id: tags
+        env:
+          TAG: ${{ inputs.tag }}
+          SUFFIX: ${{ matrix.suffix }}
         run: |
-          echo "LANGUAGE=$(echo ${{ matrix.target }} | cut -d'-' -f1)" >> $GITHUB_ENV
-          JAVA_VERSION=$(echo ${{ matrix.target }} | cut -d'-' -f2)
-          if [ -z "$JAVA_VERSION" ]; then
-            JAVA_VERSION="";
+          if [[ ! "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,119}$ ]]; then
+            echo 'Invalid image tag' >&2
+            exit 1
           fi
-          echo "JAVA_VERSION=$JAVA_VERSION" >> $GITHUB_ENV
-
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          {
+            echo "primary=$image:$TAG$SUFFIX"
+            echo 'values<<EOF'
+            echo "$image:$TAG$SUFFIX"
+            if [[ "$SUFFIX" == '-java-21' ]]; then
+              echo "$image:$TAG-java"
+            fi
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+      - name: Download JVM helpers
+        if: matrix.target == 'java'
+        run: bash .github/workflows/scripts/download-jvm-helpers.sh ${{ matrix.java }}
+      - name: Set up Docker with multi-platform image storage
+        uses: docker/setup-docker-action@v5
+        with:
+          daemon-config: |
+            {"features":{"containerd-snapshotter":true}}
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to the Container registry
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Extract Docker metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          flavor: suffix=-${{ matrix.target }},onlatest=true
-          tags: |
-            type=semver,pattern={{version}}
-            type=sha
-
-      - name: Extract Docker tag metadata
-        id: meta-tag
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=sha
-
-      - name: Build and push Docker image
+      - name: Build images locally
         uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: |
-            linux/amd64
-            linux/arm64
-          build-args: |
-            INGA_IMAGE=ghcr.io/seachicken/inga:${{ steps.meta-tag.outputs.version }}
-            JAVA_VERSION=${{ env.JAVA_VERSION }}
-          file: ./docker/${{ env.LANGUAGE }}/Dockerfile
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-
-      - name: Inspect image
+          file: docker/Dockerfile
+          target: ${{ matrix.target }}
+          build-args: JAVA_VERSION=${{ matrix.java }}
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.tags.outputs.values }}
+          load: true
+      - name: Test core image
+        if: matrix.target == 'core'
+        env:
+          IMAGE: ${{ steps.tags.outputs.primary }}
         run: |
-          echo "## Pushed the built image for ${{ matrix.target }}" >> $GITHUB_STEP_SUMMARY
-          echo '| Name | Tag |' >> $GITHUB_STEP_SUMMARY
-          echo '| ---- | --- |' >> $GITHUB_STEP_SUMMARY
-          echo "| ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }} | ${{ steps.meta.outputs.version }} |" >> $GITHUB_STEP_SUMMARY
-          echo "<details><summary>details</summary><pre>" >> $GITHUB_STEP_SUMMARY
-          docker buildx imagetools inspect ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }} >> $GITHUB_STEP_SUMMARY
-          echo '</pre></details>' >> $GITHUB_STEP_SUMMARY
-
+          for platform in linux/amd64 linux/arm64; do
+            docker run --rm --pull never --platform "$platform" \
+              --entrypoint sh "$IMAGE" -c 'go version && inga --help'
+          done
+      - name: Test Java image
+        if: matrix.target == 'java'
+        env:
+          IMAGE: ${{ steps.tags.outputs.primary }}
+        run: |
+          for platform in linux/amd64 linux/arm64; do
+            docker run --rm --pull never --platform "$platform" \
+              --mount "type=bind,source=$GITHUB_WORKSPACE/.github/workflows/scripts/smoke-java.sh,target=/tmp/smoke-java.sh,readonly" \
+              --entrypoint sh "$IMAGE" /tmp/smoke-java.sh
+          done
+      - name: Test Node image
+        if: matrix.target == 'node'
+        env:
+          IMAGE: ${{ steps.tags.outputs.primary }}
+        run: |
+          for platform in linux/amd64 linux/arm64; do
+            docker run --rm --pull never --platform "$platform" \
+              --mount "type=bind,source=$GITHUB_WORKSPACE/.github/workflows/scripts/smoke-node.sh,target=/tmp/smoke-node.sh,readonly" \
+              --entrypoint sh "$IMAGE" /tmp/smoke-node.sh
+          done
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish tested images
+        env:
+          TAGS: ${{ steps.tags.outputs.values }}
+        run: |
+          while IFS= read -r tag; do
+            docker push "$tag"
+          done <<< "$TAGS"

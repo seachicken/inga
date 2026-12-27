@@ -1,0 +1,8 @@
+*
+!go/
+!go/**
+!libs/
+!libs/*.jar
+!docker/
+!docker/**
+!LICENSE
