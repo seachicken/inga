@@ -18,8 +18,30 @@ import (
 	"github.com/seachicken/inga/go/internal/server"
 )
 
-// Test both the language server and CLI reports against the existing project fixtures.
-func Test_E2EProjectImpact(t *testing.T) {
+type projectImpactCase struct {
+	name, project, path, changed, caller, method string
+	cli                                          bool
+}
+
+// JVM CLI and language server reports against the original project fixtures.
+func Test_E2EJVMProjectImpact(t *testing.T) {
+	testProjectImpact(t, "src/main/java/**", "", []projectImpactCase{
+		{"Lambda", "general", "src/main/java/p1/LambdaHelper.java", "void method(String p)", "src/main/java/p1/LambdaReference.java", "method", false},
+		{"LambdaCLI", "general", "src/main/java/p1/LambdaHelper.java", "void method(String p)", "src/main/java/p1/LambdaReference.java", "method", true},
+		{"StaticMethodReference", "general", "src/main/java/p1/MethodReferencesReference.java", "void staticMethod(String p)", "src/main/java/p1/MethodReferencesReference.java", "staticMethodRef", false},
+		{"InstanceMethodReference", "general", "src/main/java/p1/MethodReferencesReference.java", "void instanceMethod(String p)", "src/main/java/p1/MethodReferencesReference.java", "instanceMethodRef", false},
+		{"SpringConstructorReference", "spring-boot-realworld-example-app", "src/main/java/io/spring/core/article/Tag.java", "public Tag(String name)", "src/main/java/io/spring/core/article/Article.java", "Article", false},
+	})
+}
+
+func Test_E2ETypeScriptProjectImpact(t *testing.T) {
+	testProjectImpact(t, "src/**", "**/*.test.*", []projectImpactCase{
+		{"ReactJSX", "react-typescript-todo", "src/functions.ts", "let result = ''", "src/App/NewTodoInput/index.tsx", "input", true},
+		{"NestJSController", "nestjs-realworld-example-app-prisma", "src/article/article.service.ts", "const andQueries = this.buildFindAllQuery(query)", "src/article/article.controller.ts", "findAll", false},
+	})
+}
+
+func testProjectImpact(t *testing.T, include, exclude string, cases []projectImpactCase) {
 	repository, err := filepath.Abs("../../..")
 	if err != nil {
 		t.Fatal(err)
@@ -37,16 +59,7 @@ func Test_E2EProjectImpact(t *testing.T) {
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build Inga: %v\n%s", err, output)
 	}
-	for _, test := range []struct {
-		name, project, path, changed, caller, method string
-		cli                                          bool
-	}{
-		{"Lambda", "general", "src/main/java/p1/LambdaHelper.java", "void method(String p)", "src/main/java/p1/LambdaReference.java", "method", false},
-		{"LambdaCLI", "general", "src/main/java/p1/LambdaHelper.java", "void method(String p)", "src/main/java/p1/LambdaReference.java", "method", true},
-		{"StaticMethodReference", "general", "src/main/java/p1/MethodReferencesReference.java", "void staticMethod(String p)", "src/main/java/p1/MethodReferencesReference.java", "staticMethodRef", false},
-		{"InstanceMethodReference", "general", "src/main/java/p1/MethodReferencesReference.java", "void instanceMethod(String p)", "src/main/java/p1/MethodReferencesReference.java", "instanceMethodRef", false},
-		{"SpringConstructorReference", "spring-boot-realworld-example-app", "src/main/java/io/spring/core/article/Tag.java", "public Tag(String name)", "src/main/java/io/spring/core/article/Article.java", "Article", false},
-	} {
+	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			root := filepath.Join(fixtures, test.project)
 			source, err := os.ReadFile(filepath.Join(root, test.path))
@@ -63,7 +76,7 @@ func Test_E2EProjectImpact(t *testing.T) {
 			output := t.TempDir()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
-			args := []string{"--root-path", root, "--inga-home", home, "--output-path", output, "--include", "src/main/java/**"}
+			args := []string{"--root-path", root, "--inga-home", home, "--output-path", output, "--include", include, "--exclude", exclude}
 			var input bytes.Buffer
 			if test.cli {
 				input.WriteString(patch)

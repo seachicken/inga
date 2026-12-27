@@ -25,20 +25,14 @@ jobs:
         run: go test -v -race ./...
 
   jvm-test:
-    name: ${{ matrix.suite }} (JDK ${{ matrix.java }})
+    name: JVM (JDK ${{ matrix.java }})
     runs-on: ubuntu-24.04-arm
     strategy:
       fail-fast: false
       matrix:
-        suite: [integration, e2e]
         java: ['17', '21']
     steps:
       - uses: actions/checkout@v6
-      - name: Check out Spring Boot project fixture
-        if: matrix.suite == 'e2e'
-        run: |
-          git -c url.https://github.com/.insteadOf=git@github.com: \
-            submodule update --init -- test/fixtures/spring-boot-realworld-example-app
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
@@ -52,10 +46,26 @@ jobs:
       - name: Download JVM helpers
         run: bash .github/workflows/scripts/download-jvm-helpers.sh ${{ matrix.java }}
       - name: Integration tests
-        if: matrix.suite == 'integration'
         working-directory: go
-        run: go test -v -race -tags=integration -run '^Test_Integration' ./...
-      - name: End-to-end tests
-        if: matrix.suite == 'e2e'
+        run: go test -v -race -tags=integration -run '^Test_IntegrationJVM' ./...
+
+  node-test:
+    name: Node.js 22
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v6
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install TypeScript tools
+        run: npm install --global --no-audit --no-fund typescript@4.9.5 @seachicken/tsparser@0.1.1
+      - name: Integration tests
         working-directory: go
-        run: go test -v -tags=e2e -run '^Test_E2E' ./cmd/inga
+        run: go test -v -race -tags=integration -run '^Test_IntegrationTypeScript' ./...

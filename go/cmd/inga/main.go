@@ -169,12 +169,15 @@ func analyze(root, home string, input io.Reader, include, exclude []string, sett
 	}
 	hasGo := false
 	hasJVM := false
+	var typeScriptChanges []diff.Range
 	for _, changed := range ranges {
 		switch selected[changed.Path] {
 		case source.Go:
 			hasGo = true
 		case source.Java, source.Kotlin:
 			hasJVM = true
+		case source.TypeScript:
+			typeScriptChanges = append(typeScriptChanges, changed)
 		}
 	}
 	if hasGo {
@@ -186,6 +189,21 @@ func analyze(root, home string, input io.Reader, include, exclude []string, sett
 			if selected[path] == source.Go {
 				workspace.ReplaceAnalysis(path, analysis)
 			}
+		}
+	}
+	if len(typeScriptChanges) > 0 {
+		var paths []string
+		for _, file := range files {
+			if file.Language == source.TypeScript {
+				paths = append(paths, file.Path)
+			}
+		}
+		analyses, err := analyzer.TypeScriptProject(root, paths, typeScriptChanges, os.Stderr)
+		if err != nil {
+			return nil, nil, err
+		}
+		for path, analysis := range analyses {
+			workspace.ReplaceAnalysis(path, analysis)
 		}
 	}
 	for _, language := range []source.Language{source.Java, source.Kotlin} {
@@ -225,7 +243,7 @@ func analyze(root, home string, input io.Reader, include, exclude []string, sett
 	var results [][]report.Entry
 	for _, changed := range ranges {
 		language := selected[changed.Path]
-		if (language != source.Java && language != source.Go && language != source.Kotlin) || !filepath.IsLocal(changed.Path) {
+		if (language != source.Java && language != source.Go && language != source.Kotlin && language != source.TypeScript) || !filepath.IsLocal(changed.Path) {
 			continue
 		}
 		content, err := os.ReadFile(filepath.Join(root, changed.Path))
@@ -235,6 +253,8 @@ func analyze(root, home string, input io.Reader, include, exclude []string, sett
 		rangeOffsets := position.UTF16Range
 		if language == source.Go {
 			rangeOffsets = position.ByteRange
+		} else if language == source.TypeScript {
+			rangeOffsets = position.UTF16TrimmedRange
 		}
 		start, end, err := rangeOffsets(string(content), changed.Start, changed.End)
 		if err != nil {

@@ -17,7 +17,7 @@ import (
 	"github.com/seachicken/inga/go/internal/source"
 )
 
-func Test_IntegrationSpringParserImpact(t *testing.T) {
+func Test_IntegrationJVMSpringParserImpact(t *testing.T) {
 	home, err := filepath.Abs("../../..")
 	if err != nil {
 		t.Fatal(err)
@@ -112,7 +112,7 @@ import org.springframework.web.reactive.function.client.WebClient
 	}
 }
 
-func Test_IntegrationSpringInterfaceImplementationImpact(t *testing.T) {
+func Test_IntegrationJVMSpringInterfaceImplementationImpact(t *testing.T) {
 	home, err := filepath.Abs("../../..")
 	if err != nil {
 		t.Fatal(err)

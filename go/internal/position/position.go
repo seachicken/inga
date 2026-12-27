@@ -4,6 +4,7 @@ package position
 import (
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 )
 
@@ -27,6 +28,27 @@ func UTF16Range(content string, start, end int) (int, int, error) {
 		offset += len(utf16.Encode([]rune(line))) + 1
 	}
 	return 0, 0, fmt.Errorf("invalid line range")
+}
+
+// UTF16TrimmedRange removes the surrounding whitespace of a changed line range
+// so nested TypeScript declarations can be selected without their outer scopes.
+func UTF16TrimmedRange(content string, start, end int) (int, int, error) {
+	first, last, err := UTF16Range(content, start, end)
+	if err != nil {
+		return 0, 0, err
+	}
+	units := utf16.Encode([]rune(content))
+	left, right := first, last
+	for left < right && unicode.IsSpace(rune(units[left])) {
+		left++
+	}
+	for right > left && unicode.IsSpace(rune(units[right-1])) {
+		right--
+	}
+	if left == right {
+		return first, last, nil
+	}
+	return left, right, nil
 }
 
 // ByteRange converts one-based source lines to byte offsets.

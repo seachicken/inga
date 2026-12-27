@@ -10,7 +10,7 @@ import (
 func Test_DiscoverFiltersSourceFiles(t *testing.T) {
 	root := t.TempDir()
 	for _, name := range []string{
-		"app/index.js", "app/App.test.jsx", "app/pom.xml",
+		"app/index.js", "app/App.test.jsx", "app/pom.xml", "app/module.mjs", "app/node_modules/dependency/index.js",
 		"src/main.java", "src/Main.kt", "src/index.ts", "src/main.go", "src/main_test.go",
 		".git/ignored.ts", ".inga/generated.java",
 	} {
@@ -29,6 +29,7 @@ func Test_DiscoverFiltersSourceFiles(t *testing.T) {
 	}
 	want := []File{
 		{Path: "app/index.js", Language: TypeScript},
+		{Path: "app/module.mjs", Language: TypeScript},
 		{Path: "src/Main.kt", Language: Kotlin},
 		{Path: "src/index.ts", Language: TypeScript},
 		{Path: "src/main.go", Language: Go},

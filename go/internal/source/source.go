@@ -32,12 +32,15 @@ func languageOf(name string) Language {
 		return Java
 	case ".kt":
 		return Kotlin
-	case ".js", ".jsx", ".ts", ".tsx":
+	case ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts":
 		return TypeScript
 	default:
 		return ""
 	}
 }
+
+// IsTypeScript reports whether a path has a JavaScript or TypeScript extension.
+func IsTypeScript(name string) bool { return languageOf(name) == TypeScript }
 
 // Discover returns workspace-relative source paths in lexical order.
 // Patterns retain the existing Inga include/exclude syntax.
@@ -57,7 +60,7 @@ func Discover(root string, include, exclude []string) ([]File, error) {
 			return err
 		}
 		if entry.IsDir() {
-			if name != root && (entry.Name() == ".git" || entry.Name() == ".inga") {
+			if name != root && (entry.Name() == ".git" || entry.Name() == ".inga" || entry.Name() == "node_modules") {
 				return fs.SkipDir
 			}
 			return nil

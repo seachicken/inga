@@ -11,6 +11,7 @@ import (
 
 	"github.com/seachicken/inga/go/internal/analyzer"
 	"github.com/seachicken/inga/go/internal/ast"
+	"github.com/seachicken/inga/go/internal/source"
 )
 
 // Workspace updates cached ASTs when source contents change.
@@ -141,6 +142,9 @@ func (w *Workspace) changedSymbols(path string, start, end int) []string {
 		references = append(references, analyzer.ResolveHTTPCalls(w.symbols, w.httpCalls, w.services, w.connections)...)
 		w.references.Replace("", references)
 		w.hierarchyDirty = false
+	}
+	if source.IsTypeScript(path) {
+		return analyzer.TypeScriptChangedSymbols(w.symbols[path], start, end)
 	}
 	var changed []string
 	for _, symbol := range w.symbols[path] {
