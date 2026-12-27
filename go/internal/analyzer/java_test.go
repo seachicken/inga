@@ -149,3 +149,80 @@ func Test_JavaHierarchyResolvesInheritedCalls(t *testing.T) {
 		t.Fatalf("got %#v; want %#v", got, want)
 	}
 }
+
+func Test_JavaHierarchyResolvesImplementedInterfaces(t *testing.T) {
+	analyses := map[string]JavaAnalysis{
+		"Service.java": {Classes: []JavaClass{{ID: "Service", Methods: []string{"Service.run-INT", "Service.run-java.lang.String"}}}},
+		"Child.java":   {Classes: []JavaClass{{ID: "Child", Interfaces: []string{"Service"}}}},
+		"Other.java":   {Classes: []JavaClass{{ID: "Other", Methods: []string{"Other.run-INT"}}}},
+		"Impl.java":    {Classes: []JavaClass{{ID: "Impl", Interfaces: []string{"Child", "Other"}, Methods: []string{"Impl.run-INT"}}}},
+		"Caller.java":  {Calls: []JavaCall{{Owner: "Child", Caller: "Caller.handle", Name: "run", Arguments: []*ast.Node{{Type: "INT_LITERAL"}}, Position: 10}}},
+	}
+	want := map[Reference]bool{
+		{Caller: "Service.run-INT", Target: "Impl.run-INT"}:                true,
+		{Caller: "Other.run-INT", Target: "Impl.run-INT"}:                  true,
+		{Caller: "Caller.handle", Target: "Service.run-INT", Position: 10}: true,
+	}
+	got := JavaHierarchy(analyses)
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for _, ref := range got {
+		if !want[ref] {
+			t.Errorf("unexpected reference: %+v", ref)
+		}
+	}
+}
+
+func Test_JavaLambdaCallsUseArgumentTypes(t *testing.T) {
+	root, err := ast.Decode([]byte(`{"type":"COMPILATION_UNIT","children":[
+  {"type":"PACKAGE","packageName":"demo"},
+  {"type":"CLASS","name":"Caller","children":[
+   {"type":"VARIABLE","name":"value","fqName":"INT"},
+   {"type":"METHOD","name":"handle","fqName":"demo.Caller.handle","children":[
+    {"type":"LAMBDA_EXPRESSION","children":[
+     {"type":"VARIABLE","name":"value","fqName":"java.lang.String"},
+     {"type":"METHOD_INVOCATION","pos":10,"children":[{"type":"MEMBER_SELECT","name":"run","fqName":"<any>.run","children":[{"type":"NEW_CLASS","name":"Service"}]},{"type":"IDENTIFIER","name":"value"}]}
+    ]},
+    {"type":"METHOD_INVOCATION","pos":20,"children":[{"type":"MEMBER_SELECT","name":"run","fqName":"<any>.run","children":[{"type":"NEW_CLASS","name":"Service"}]},{"type":"IDENTIFIER","name":"value"}]}
+   ]}
+  ]}
+ ]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyses := map[string]JavaAnalysis{
+		"Caller.java":  Java(root),
+		"Service.java": {Classes: []JavaClass{{ID: "demo.Service", Methods: []string{"demo.Service.run-INT", "demo.Service.run-java.lang.String"}}}},
+	}
+	want := []Reference{{Caller: "demo.Caller.handle", Target: "demo.Service.run-java.lang.String", Position: 10}, {Caller: "demo.Caller.handle", Target: "demo.Service.run-INT", Position: 20}}
+	if got := JavaHierarchy(analyses); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v; want %v", got, want)
+	}
+}
+
+func Test_JavaMemberReferenceResolvesOnlyReceiverMethods(t *testing.T) {
+	root, err := ast.Decode([]byte(`{"type":"COMPILATION_UNIT","children":[
+  {"type":"PACKAGE","packageName":"demo"},
+  {"type":"IMPORT","fqName":"service.Item"},
+  {"type":"CLASS","name":"Caller","children":[
+   {"type":"METHOD","name":"handle","fqName":"demo.Caller.handle","children":[
+    {"type":"MEMBER_REFERENCE","name":"get","children":[{"type":"IDENTIFIER","name":"Item"}],"pos":12},
+    {"type":"MEMBER_REFERENCE","name":"Item","children":[{"type":"IDENTIFIER","name":"Item"}],"pos":22},
+    {"type":"MEMBER_REFERENCE","name":"get","fqName":"service.Item.get-INT","children":[{"type":"IDENTIFIER","name":"Item"}],"pos":32}
+   ]}
+  ]}
+ ]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyses := map[string]JavaAnalysis{
+		"Caller.java": Java(root),
+		"Item.java":   {Classes: []JavaClass{{ID: "service.Item"}}, DeclaredMethods: []string{"service.Item.get", "service.Item.get-INT", "service.Item.Item-java.lang.String"}},
+		"Other.java":  {Classes: []JavaClass{{ID: "demo.Other"}}, DeclaredMethods: []string{"demo.Other.get"}},
+	}
+	want := []Reference{{Caller: "demo.Caller.handle", Target: "service.Item.get", Position: 12}, {Caller: "demo.Caller.handle", Target: "service.Item.get-INT", Position: 12}, {Caller: "demo.Caller.handle", Target: "service.Item.Item-java.lang.String", Position: 22}}
+	if got := JavaHierarchy(analyses); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v; want %v", got, want)
+	}
+}

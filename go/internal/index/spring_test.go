@@ -1,3 +1,5 @@
+//go:build integration
+
 package index
 
 import (
@@ -15,16 +17,13 @@ import (
 	"github.com/seachicken/inga/go/internal/source"
 )
 
-func Test_SpringParserImpact(t *testing.T) {
+func Test_IntegrationSpringParserImpact(t *testing.T) {
 	home, err := filepath.Abs("../../..")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if override := os.Getenv("INGA_TEST_PARSER_HOME"); override != "" {
 		home = override
-	}
-	if _, err := os.Stat(filepath.Join(home, "libs", "ktparser.jar")); os.IsNotExist(err) {
-		t.Skip("parser JARs unavailable")
 	}
 	root := t.TempDir()
 	for name, config := range map[string]string{"java": "server.port=8081\nkotlin.url=http://localhost:8082\n", "kotlin": "server.port=8082\n"} {
@@ -110,5 +109,42 @@ import org.springframework.web.reactive.function.client.WebClient
 		} else if want := []analyzer.HTTPRoute{{Method: "POST", Path: "/k/x"}, {Method: "PUT", Path: "/k/x"}}; !reflect.DeepEqual(loc.Symbol.HTTPRoutes, want) {
 			t.Errorf("Kotlin routes: %v", loc.Symbol.HTTPRoutes)
 		}
+	}
+}
+
+func Test_IntegrationSpringInterfaceImplementationImpact(t *testing.T) {
+	home, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if override := os.Getenv("INGA_TEST_PARSER_HOME"); override != "" {
+		home = override
+	}
+	root := t.TempDir()
+	process, err := parser.StartLanguage(context.Background(), io.Discard, home, source.Java)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer process.Close()
+	workspace := NewWorkspace(root)
+	files := map[string]string{
+		"Service.java":      `package demo; public interface Service { void work(); }`,
+		"ChildService.java": `package demo; public interface ChildService extends Service {}`,
+		"Impl.java":         `package demo; public class Impl implements ChildService, Runnable { public void run() {} public void work() {} }`,
+		"Other.java":        `package demo; public class Other { public void work() {} }`,
+		"Controller.java":   `package demo; import org.springframework.web.bind.annotation.*; @RestController public class Controller { private final ChildService service; public Controller(ChildService service) { this.service = service; } @GetMapping("/work") public void handle() { service.work(); } }`,
+	}
+	for path, content := range files {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := workspace.Update(path, func(path string) (json.RawMessage, error) { return process.ParseFile(source.Java, path, nil) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := strings.Index(files["Impl.java"], "void work")
+	want := []string{"demo.Controller.handle", "demo.Impl.work", "demo.Service.work"}
+	if got := workspace.Impact("Impl.java", start, start+1); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }

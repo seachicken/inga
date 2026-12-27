@@ -124,7 +124,7 @@ func main() {
 		}
 		err = service.Run()
 	} else {
-		err = run(*root, *home, *patch, os.Stdin, os.Stdout, includePatterns, excludePatterns, settings)
+		err = run(*root, *home, *patch, *outputPath, os.Stdin, os.Stdout, includePatterns, excludePatterns, settings)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -132,13 +132,16 @@ func main() {
 	}
 }
 
-func run(root, home, patch string, stdin io.Reader, stdout io.Writer, include, exclude []string, settings config.Config) error {
+func run(root, home, patch, outputPath string, stdin io.Reader, stdout io.Writer, include, exclude []string, settings config.Config) error {
 	var input io.Reader = strings.NewReader(patch)
 	if patch == "-" {
 		input = stdin
 	}
-	symbols, _, err := analyze(root, home, input, include, exclude, settings)
+	symbols, results, err := analyze(root, home, input, include, exclude, settings)
 	if err != nil {
+		return err
+	}
+	if err := report.Write(outputPath, results); err != nil {
 		return err
 	}
 	return json.NewEncoder(stdout).Encode(symbols)

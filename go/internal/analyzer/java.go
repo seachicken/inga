@@ -9,8 +9,10 @@ import (
 
 type JavaAnalysis struct {
 	Analysis
-	Classes []JavaClass
-	Calls   []JavaCall
+	Classes          []JavaClass
+	Calls            []JavaCall
+	MemberReferences []JavaMemberReference
+	DeclaredMethods  []string
 }
 
 // Java extracts methods, fields and resolved references from the parser AST.
@@ -49,9 +51,14 @@ func Java(root *ast.Node) JavaAnalysis {
 				}
 			}
 			class := JavaClass{ID: owner, Parent: javaSuperclass(node, packageName, imports)}
+			for _, name := range node.Interfaces {
+				name, _, _ = strings.Cut(name, "<")
+				class.Interfaces = append(class.Interfaces, javaQualifiedType(strings.TrimSpace(name), packageName, imports))
+			}
 			for _, child := range node.Children {
 				if child != nil && child.Type == "METHOD" && child.QualifiedName != "" && child.End >= child.Start {
 					methods[child.Name] = append(methods[child.Name], child.QualifiedName)
+					result.DeclaredMethods = append(result.DeclaredMethods, child.QualifiedName)
 					if child.Name != node.Name && javaVirtualMethod(child) {
 						class.Methods = append(class.Methods, child.QualifiedName)
 					}
@@ -61,7 +68,7 @@ func Java(root *ast.Node) JavaAnalysis {
 				result.Classes = append(result.Classes, class)
 			}
 		}
-		if node.Type == "METHOD" || node.Type == "BLOCK" {
+		if node.Type == "METHOD" || node.Type == "BLOCK" || node.Type == "LAMBDA_EXPRESSION" {
 			variables = maps.Clone(variables)
 		}
 		if node.Type == "VARIABLE" && variables != nil {
@@ -87,29 +94,29 @@ func Java(root *ast.Node) JavaAnalysis {
 				} else if node.Type == "METHOD_INVOCATION" && len(node.Children) > 0 {
 					selector := node.Children[0]
 					if selector != nil && selector.Type == "IDENTIFIER" && selector.Name != "this" && selector.Name != "super" {
-						targets = javaOverloads(methods[selector.Name], node.Children[1:])
+						targets = javaOverloads(methods[selector.Name], javaTypedArguments(node.Children[1:], variables))
 						if len(targets) == 0 && owner != "" {
-							result.Calls = append(result.Calls, JavaCall{Owner: owner, Caller: caller, Name: selector.Name, Arguments: node.Children[1:], Position: node.Position})
+							result.Calls = append(result.Calls, JavaCall{Owner: owner, Caller: caller, Name: selector.Name, Arguments: javaTypedArguments(node.Children[1:], variables), Position: node.Position})
 						}
 					}
 				}
 				if node.Type == "METHOD_INVOCATION" && len(node.Children) > 0 {
 					selector := node.Children[0]
 					if selector != nil && selector.Type == "MEMBER_SELECT" {
-						receiverType := ""
-						if len(selector.Children) > 0 && selector.Children[0] != nil {
-							receiver := selector.Children[0]
-							if receiver.Type == "IDENTIFIER" {
-								receiverType = variables[receiver.Name]
-							}
-						}
+						receiverType := javaReceiverType(selector, owner, packageName, imports, variables)
 						if receiverType == "" && target != "" {
 							name, _, _ := strings.Cut(target, "-")
 							receiverType = javaQualifiedType(strings.TrimSuffix(name, "."+selector.Name), packageName, imports)
 						}
 						if receiverType != "" && (target == "" || !strings.HasPrefix(target, receiverType+".") || (len(node.Children) > 1 && !strings.Contains(target, "-"))) {
-							result.Calls = append(result.Calls, JavaCall{Owner: receiverType, Caller: caller, Name: selector.Name, Arguments: node.Children[1:], Position: node.Position})
+							result.Calls = append(result.Calls, JavaCall{Owner: receiverType, Caller: caller, Name: selector.Name, Arguments: javaTypedArguments(node.Children[1:], variables), Position: node.Position})
 						}
+					}
+				}
+				if node.Type == "MEMBER_REFERENCE" {
+					receiver := javaReceiverType(node, owner, packageName, imports, variables)
+					if receiver != "" {
+						result.MemberReferences = append(result.MemberReferences, JavaMemberReference{Owner: receiver, Caller: caller, Name: node.Name[strings.LastIndex(node.Name, ".")+1:], Target: target, Position: node.Position})
 					}
 				}
 				for _, target := range targets {
@@ -132,6 +139,10 @@ func Java(root *ast.Node) JavaAnalysis {
 
 // The Java parser may emit short receiver types when project dependencies are absent.
 func javaQualifiedType(name, packageName string, imports map[string]string) string {
+	switch name {
+	case "BOOLEAN", "BYTE", "SHORT", "INT", "LONG", "CHAR", "FLOAT", "DOUBLE", "VOID":
+		return name
+	}
 	if name == "" || strings.Contains(name, ".") || strings.ContainsAny(name, "<>[]") {
 		return name
 	}
@@ -142,6 +153,46 @@ func javaQualifiedType(name, packageName string, imports map[string]string) stri
 		return packageName + "." + name
 	}
 	return name
+}
+
+// Resolve the receiver even when javac could not load the referenced class.
+func javaReceiverType(selector *ast.Node, owner, packageName string, imports, variables map[string]string) string {
+	if len(selector.Children) == 0 || selector.Children[0] == nil {
+		return ""
+	}
+	receiver := selector.Children[0]
+	switch receiver.Type {
+	case "IDENTIFIER":
+		if receiver.Name == "this" {
+			return owner
+		}
+		if name := variables[receiver.Name]; name != "" {
+			return name
+		}
+		if selector.Type == "MEMBER_REFERENCE" {
+			return javaQualifiedType(receiver.Name, packageName, imports)
+		}
+	case "NEW_CLASS":
+		return javaQualifiedType(receiver.Name, packageName, imports)
+	case "MEMBER_SELECT":
+		if selector.Type == "MEMBER_REFERENCE" {
+			return javaQualifiedType(javaTypeName(receiver), packageName, imports)
+		}
+	}
+	return ""
+}
+
+// Keep local variable types available when selecting overloads across files.
+func javaTypedArguments(arguments []*ast.Node, variables map[string]string) []*ast.Node {
+	result := append([]*ast.Node(nil), arguments...)
+	for i, argument := range result {
+		if argument != nil && argument.Type == "IDENTIFIER" && variables[argument.Name] != "" {
+			value := *argument
+			value.QualifiedName = variables[argument.Name]
+			result[i] = &value
+		}
+	}
+	return result
 }
 
 func javaClass(node *ast.Node) bool {
@@ -209,6 +260,8 @@ func javaArgumentType(argument *ast.Node) string {
 		return ""
 	}
 	switch argument.Type {
+	case "IDENTIFIER":
+		return argument.QualifiedName
 	case "STRING_LITERAL":
 		return "java.lang.String"
 	case "INT_LITERAL", "LONG_LITERAL", "FLOAT_LITERAL", "DOUBLE_LITERAL", "BOOLEAN_LITERAL", "CHAR_LITERAL":
@@ -222,9 +275,10 @@ func javaArgumentType(argument *ast.Node) string {
 }
 
 type JavaClass struct {
-	ID      string
-	Parent  string
-	Methods []string
+	ID         string
+	Parent     string
+	Methods    []string
+	Interfaces []string
 }
 
 type JavaCall struct {
@@ -233,6 +287,11 @@ type JavaCall struct {
 	Name      string
 	Arguments []*ast.Node
 	Position  int
+}
+
+type JavaMemberReference struct {
+	Owner, Caller, Name, Target string
+	Position                    int
 }
 
 func javaSuperclass(node *ast.Node, packageName string, imports map[string]string) string {
@@ -304,13 +363,59 @@ func JavaHierarchy(analyses map[string]JavaAnalysis) []Reference {
 			classes[class.ID] = class
 		}
 	}
+	// Walk the full superclass/interface graph once per receiver, preserving
+	// ancestry order and guarding against incomplete or cyclic declarations.
+	ancestors := func(owner string) []JavaClass {
+		seen := make(map[string]bool)
+		var result []JavaClass
+		queue := []string{owner}
+		for len(queue) != 0 {
+			id := queue[0]
+			queue = queue[1:]
+			if seen[id] || classes[id].ID == "" {
+				continue
+			}
+			seen[id] = true
+			class := classes[id]
+			result = append(result, class)
+			queue = append(queue, class.Parent)
+			queue = append(queue, class.Interfaces...)
+		}
+		return result
+	}
+	declared := make(map[string]bool)
+	methodsByOwner := make(map[string][]string)
+	for _, analysis := range analyses {
+		for _, method := range analysis.DeclaredMethods {
+			declared[method] = true
+			name, _, _ := strings.Cut(method, "-")
+			if i := strings.LastIndex(name, "."); i >= 0 {
+				owner := name[:i]
+				methodsByOwner[owner] = append(methodsByOwner[owner], method)
+			}
+		}
+	}
 	var references []Reference
+	for _, analysis := range analyses {
+		for _, reference := range analysis.MemberReferences {
+			if declared[reference.Target] {
+				continue
+			}
+			for _, class := range ancestors(reference.Owner) {
+				for _, method := range methodsByOwner[class.ID] {
+					name, _, _ := strings.Cut(strings.TrimPrefix(method, class.ID+"."), "-")
+					if name == reference.Name {
+						references = append(references, Reference{Caller: reference.Caller, Target: method, Position: reference.Position})
+					}
+				}
+			}
+		}
+	}
 	for _, class := range classes {
+		parents := ancestors(class.ID)[1:]
 		for _, method := range class.Methods {
 			signature := strings.TrimPrefix(method, class.ID+".")
-			visited := map[string]bool{class.ID: true}
-			for parent := classes[class.Parent]; parent.ID != "" && !visited[parent.ID]; parent = classes[parent.Parent] {
-				visited[parent.ID] = true
+			for _, parent := range parents {
 				for _, inherited := range parent.Methods {
 					if strings.TrimPrefix(inherited, parent.ID+".") == signature {
 						references = append(references, Reference{Caller: inherited, Target: method})
@@ -321,9 +426,7 @@ func JavaHierarchy(analyses map[string]JavaAnalysis) []Reference {
 	}
 	for _, analysis := range analyses {
 		for _, call := range analysis.Calls {
-			visited := make(map[string]bool)
-			for parent := classes[call.Owner]; parent.ID != "" && !visited[parent.ID]; parent = classes[parent.Parent] {
-				visited[parent.ID] = true
+			for _, parent := range ancestors(call.Owner) {
 				var candidates []string
 				for _, method := range parent.Methods {
 					name := strings.SplitN(strings.TrimPrefix(method, parent.ID+"."), "-", 2)[0]

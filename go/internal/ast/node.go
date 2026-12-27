@@ -11,6 +11,7 @@ type Node struct {
 	Position      int        `json:"pos"`
 	Start         int        `json:"startPos"`
 	End           int        `json:"endPos"`
+	Interfaces    []string   `json:"interfaces"`
 	Children      []*Node    `json:"children"`
 	TextOffset    int        `json:"textOffset"`
 	TextRange     *TextRange `json:"textRange"`
