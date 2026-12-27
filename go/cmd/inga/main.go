@@ -111,13 +111,13 @@ func analyze(root, home string, input io.Reader, include, exclude []string) ([]s
 		}
 	}
 	hasGo := false
-	jvmLanguages := make(map[source.Language]bool)
+	hasJVM := false
 	for _, changed := range ranges {
 		switch selected[changed.Path] {
 		case source.Go:
 			hasGo = true
 		case source.Java, source.Kotlin:
-			jvmLanguages[selected[changed.Path]] = true
+			hasJVM = true
 		}
 	}
 	if hasGo {
@@ -132,7 +132,17 @@ func analyze(root, home string, input io.Reader, include, exclude []string) ([]s
 		}
 	}
 	for _, language := range []source.Language{source.Java, source.Kotlin} {
-		if !jvmLanguages[language] {
+		if !hasJVM {
+			continue
+		}
+		hasFiles := false
+		for _, file := range files {
+			if file.Language == language {
+				hasFiles = true
+				break
+			}
+		}
+		if !hasFiles {
 			continue
 		}
 		process, err := parser.StartLanguage(context.Background(), os.Stderr, home, language)
@@ -189,6 +199,7 @@ func analyze(root, home string, input io.Reader, include, exclude []string) ([]s
 				Type: "entrypoint", Origin: origin,
 				Entrypoint: report.Position{Path: location.Path, Name: location.Symbol.Name, Line: line, Offset: column},
 				Service:    root,
+				HTTPRoutes: location.Symbol.HTTPRoutes,
 			})
 		}
 		sort.Slice(entries, func(i, j int) bool {

@@ -2,11 +2,13 @@
 package analyzer
 
 type Symbol struct {
-	ID       string
-	Name     string
-	Start    int
-	End      int
-	Position int
+	ID            string
+	Name          string
+	Start         int
+	End           int
+	Position      int
+	HTTPRoutes    []HTTPRoute
+	MappingRanges []SourceRange
 }
 
 type Reference struct {
@@ -18,4 +20,20 @@ type Reference struct {
 type Analysis struct {
 	Symbols    []Symbol
 	References []Reference
+	HTTPCalls  []HTTPCall
+}
+
+// HTTPRoute describes a statically resolved HTTP endpoint.
+type HTTPRoute struct {
+	Method string `json:"method"`
+	Path   string `json:"path"`
+}
+
+type SourceRange struct{ Start, End int }
+
+// HTTPCall is a statically identified request from a source symbol.
+type HTTPCall struct {
+	Caller   string
+	Route    HTTPRoute
+	Position int
 }

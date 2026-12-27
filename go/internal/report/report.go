@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/seachicken/inga/go/internal/analyzer"
 )
 
 type Position struct {
@@ -17,10 +19,11 @@ type Position struct {
 }
 
 type Entry struct {
-	Type       string   `json:"type"`
-	Origin     Position `json:"origin"`
-	Entrypoint Position `json:"entrypoint"`
-	Service    string   `json:"service"`
+	Type       string               `json:"type"`
+	Origin     Position             `json:"origin"`
+	Entrypoint Position             `json:"entrypoint"`
+	Service    string               `json:"service"`
+	HTTPRoutes []analyzer.HTTPRoute `json:"httpRoutes,omitempty"`
 }
 
 type Report struct {

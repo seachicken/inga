@@ -182,6 +182,8 @@ func Kotlin(root *ast.Node) KotlinAnalysis {
 		}
 	}
 	visit(root, nil, "", "", nil)
+	attachSpringRoutes(root, result.Symbols)
+	result.HTTPCalls = springClientCalls(root, result.Symbols)
 	return result
 }
 

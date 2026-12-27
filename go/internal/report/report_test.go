@@ -5,13 +5,16 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
+
+	"github.com/seachicken/inga/go/internal/analyzer"
 )
 
 func Test_WriteReport(t *testing.T) {
 	directory := t.TempDir()
-	entry := Entry{Type: "entrypoint", Origin: Position{Path: "main.go", Name: "main", Line: 3, Offset: 1}, Entrypoint: Position{Path: "main.go", Name: "main", Line: 3, Offset: 1}, Service: "."}
+	entry := Entry{Type: "entrypoint", Origin: Position{Path: "main.go", Name: "main", Line: 3, Offset: 1}, Entrypoint: Position{Path: "main.go", Name: "main", Line: 3, Offset: 1}, Service: ".", HTTPRoutes: []analyzer.HTTPRoute{{Method: "GET", Path: "/users/{id}"}}}
 	if err := Write(directory, [][]Entry{{entry}}); err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +26,7 @@ func Test_WriteReport(t *testing.T) {
 	if err := json.Unmarshal(data, &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Version != "0.2" || len(result.Results) != 1 || result.Results[0][0] != entry {
+	if result.Version != "0.2" || len(result.Results) != 1 || !reflect.DeepEqual(result.Results[0][0], entry) {
 		t.Fatalf("unexpected report: %#v", result)
 	}
 }
