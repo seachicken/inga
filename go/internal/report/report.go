@@ -22,7 +22,7 @@ type Entry struct {
 	Type       string               `json:"type"`
 	Origin     Position             `json:"origin"`
 	Entrypoint Position             `json:"entrypoint"`
-	Service    string               `json:"service"`
+	Service    string               `json:"service,omitempty"`
 	HTTPRoutes []analyzer.HTTPRoute `json:"httpRoutes,omitempty"`
 }
 

@@ -75,3 +75,38 @@ func Test_ServerContinuesAfterAnalysisFailure(t *testing.T) {
 		t.Fatalf("unexpected shutdown: %+v, %v", response, err)
 	}
 }
+
+func Test_ServerServiceConfig(t *testing.T) {
+	var input, output bytes.Buffer
+	client := NewProtocol(&output, &input)
+	initial := json.RawMessage(`{"servers":[]}`)
+	updated := json.RawMessage(`{"servers":[{"path":"orders","clients":[{"path":"client"}]}]}`)
+	for _, message := range []Message{
+		{JSONRPC: "2.0", ID: json.RawMessage("1"), Method: "inga/getConfig"},
+		{JSONRPC: "2.0", ID: json.RawMessage("2"), Method: "inga/updateConfig", Params: updated},
+		{JSONRPC: "2.0", ID: json.RawMessage("3"), Method: "inga/getConfig"},
+		{JSONRPC: "2.0", ID: json.RawMessage("4"), Method: "inga/getModulePaths"},
+		{JSONRPC: "2.0", Method: "exit"},
+	} {
+		if err := client.Write(message); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := New(&input, &output)
+	service.SetConfig(initial)
+	called := false
+	service.OnConfigUpdate = func(raw json.RawMessage) (json.RawMessage, error) { called = true; return raw, nil }
+	service.OnModulePaths = func() ([]string, error) { return []string{"client", "orders"}, nil }
+	if err := service.Run(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{string(initial), string(updated), string(updated), `{"modulePaths":["client","orders"]}`} {
+		response, err := client.Read()
+		if err != nil || string(response.Result) != want {
+			t.Fatalf("got %v %v; want %s", response, err, want)
+		}
+	}
+	if !called {
+		t.Fatal("configuration was not applied")
+	}
+}

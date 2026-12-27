@@ -43,14 +43,22 @@ func springClientCalls(root *ast.Node, symbols []Symbol) []HTTPCall {
 		byPosition[s.Position] = s.ID
 	}
 	var calls []HTTPCall
-	var visit func(*ast.Node, string, map[string]string)
-	visit = func(n *ast.Node, caller string, variables map[string]string) {
+	var visit func(*ast.Node, string, map[string]string, map[string]string, map[string]string)
+	visit = func(n *ast.Node, caller string, variables map[string]string, baseURLs map[string]string, uriValues map[string]string) {
 		if n == nil {
 			return
 		}
 		if javaClass(n) || n.Type == "OBJECT_DECLARATION" {
 			caller = ""
 			variables = make(map[string]string)
+			baseURLs = make(map[string]string)
+			uriValues = make(map[string]string)
+			for _, child := range n.Children {
+				if child != nil && child.Type == "VARIABLE" {
+					variables[child.Name] = qualify(child.QualifiedName)
+					uriValues[child.Name] = springVariableURI(child, uriValues, qualify)
+				}
+			}
 			// Kotlin properties and primary constructor parameters are visible throughout the class.
 			for _, child := range n.Children {
 				if child == nil {
@@ -64,6 +72,7 @@ func springClientCalls(root *ast.Node, symbols []Symbol) []HTTPCall {
 					for _, member := range members {
 						if member != nil && (member.Type == "PROPERTY" || member.Type == "VALUE_PARAMETER") {
 							variables[member.Name] = kotlinSpringVariableType(member, qualify)
+							baseURLs[member.Name] = springVariableBaseURL(member, qualify)
 						}
 					}
 				}
@@ -76,37 +85,45 @@ func springClientCalls(root *ast.Node, symbols []Symbol) []HTTPCall {
 			}
 			caller = byPosition[pos]
 			variables = maps.Clone(variables)
+			baseURLs = maps.Clone(baseURLs)
+			uriValues = maps.Clone(uriValues)
 		}
 		if n.Type == "BLOCK" {
 			variables = maps.Clone(variables)
+			baseURLs = maps.Clone(baseURLs)
+			uriValues = maps.Clone(uriValues)
 		}
 		if n.Type == "PROPERTY" || n.Type == "VALUE_PARAMETER" {
 			variables[n.Name] = kotlinSpringVariableType(n, qualify)
 		}
+		if n.Type == "PROPERTY" || n.Type == "VALUE_PARAMETER" || n.Type == "VARIABLE" {
+			baseURLs[n.Name] = springVariableBaseURL(n, qualify)
+			if n.Type == "VARIABLE" {
+				variables[n.Name] = qualify(n.QualifiedName)
+			}
+			uriValues[n.Name] = springVariableURI(n, uriValues, qualify)
+		}
 		if caller != "" {
 			var route HTTPRoute
 			if n.Type == "METHOD_INVOCATION" {
-				route = javaSpringCall(n, qualify)
+				route = javaSpringCall(n, qualify, baseURLs, variables, uriValues)
 			}
 			if n.Type == "DOT_QUALIFIED_EXPRESSION" || n.Type == "SAFE_ACCESS_EXPRESSION" {
-				route = kotlinSpringCall(n, variables, qualify)
+				route = kotlinSpringCall(n, variables, qualify, baseURLs)
 			}
-			if route.Method != "" {
-				if path := httpRequestPath(route.Path); path != "" {
-					route.Path = path
-					pos := n.Position
-					if n.TextRange != nil {
-						pos = n.TextOffset
-					}
-					calls = append(calls, HTTPCall{Caller: caller, Route: route, Position: pos})
+			if route.Method != "" && route.Path != "" {
+				pos := n.Position
+				if n.TextRange != nil {
+					pos = n.TextOffset
 				}
+				calls = append(calls, HTTPCall{Caller: caller, Route: HTTPRoute{Method: route.Method}, URL: route.Path, Position: pos})
 			}
 		}
 		for _, child := range n.Children {
-			visit(child, caller, variables)
+			visit(child, caller, variables, baseURLs, uriValues)
 		}
 	}
-	visit(root, "", make(map[string]string))
+	visit(root, "", make(map[string]string), make(map[string]string), make(map[string]string))
 	return calls
 }
 
@@ -157,7 +174,7 @@ func javaInvocation(n *ast.Node) (*ast.Node, []*ast.Node) {
 	return n.Children[0], n.Children[1:]
 }
 
-func javaSpringCall(n *ast.Node, qualify func(string) string) HTTPRoute {
+func javaSpringCall(n *ast.Node, qualify func(string) string, baseURLs, variables, uriValues map[string]string) HTTPRoute {
 	selector, args := javaInvocation(n)
 	if selector == nil || len(args) == 0 {
 		return HTTPRoute{}
@@ -165,15 +182,24 @@ func javaSpringCall(n *ast.Node, qualify func(string) string) HTTPRoute {
 	owner, _, _ := strings.Cut(selector.QualifiedName, "-")
 	owner = strings.TrimSuffix(owner, "."+selector.Name)
 	owner = qualify(owner)
+	if len(selector.Children) > 0 && selector.Children[0] != nil && selector.Children[0].Type == "IDENTIFIER" {
+		if typ := variables[selector.Children[0].Name]; typ != "" {
+			owner = typ
+		}
+	}
 	if owner == restTemplate || owner == restOperations {
-		return literalHTTPRoute(restTemplateMethod(selector.Name, args), args)
+		return HTTPRoute{Method: restTemplateMethod(selector.Name, args), Path: javaSpringURI(args[0], uriValues, qualify)}
 	}
 	if selector.Name == "uri" && len(selector.Children) > 0 {
 		verb, verbArgs := javaInvocation(selector.Children[0])
 		if verb != nil {
 			owner, _, _ := strings.Cut(verb.QualifiedName, "-")
 			if qualify(strings.TrimSuffix(owner, "."+verb.Name)) == webClient {
-				return literalHTTPRoute(webClientMethod(verb.Name, verbArgs), args)
+				route := literalHTTPRoute(webClientMethod(verb.Name, verbArgs), args)
+				if len(verb.Children) > 0 {
+					route.Path = withSpringBaseURL(route.Path, springReceiverBaseURL(verb.Children[0], baseURLs, qualify))
+				}
+				return route
 			}
 		}
 	}
@@ -216,7 +242,7 @@ func kotlinSpringVariableType(node *ast.Node, qualify func(string) string) strin
 	return ""
 }
 
-func kotlinSpringCall(n *ast.Node, variables map[string]string, qualify func(string) string) HTTPRoute {
+func kotlinSpringCall(n *ast.Node, variables map[string]string, qualify func(string) string, baseURLs map[string]string) HTTPRoute {
 	receiver, name, args := kotlinInvocation(n)
 	if receiver == nil || len(args) == 0 {
 		return HTTPRoute{}
@@ -240,7 +266,9 @@ func kotlinSpringCall(n *ast.Node, variables map[string]string, qualify func(str
 	if name == "uri" {
 		base, verb, verbArgs := kotlinInvocation(receiver)
 		if receiverType(base) == webClient {
-			return literalHTTPRoute(webClientMethod(verb, verbArgs), args)
+			route := literalHTTPRoute(webClientMethod(verb, verbArgs), args)
+			route.Path = withSpringBaseURL(route.Path, springReceiverBaseURL(base, baseURLs, qualify))
+			return route
 		}
 	}
 	return HTTPRoute{}
@@ -255,56 +283,97 @@ func literalHTTPRoute(method string, args []*ast.Node) HTTPRoute {
 	return HTTPRoute{}
 }
 
-// Only relative URLs and loopback hosts identify a potential local service.
-func httpRequestPath(raw string) string {
+// httpRequestAddress preserves the authority used to identify the destination service.
+func httpRequestAddress(raw string) (path, host, port string) {
 	if strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") {
-		path, _, _ := strings.Cut(raw, "?")
+		path, _, _ = strings.Cut(raw, "?")
 		path, _, _ = strings.Cut(path, "#")
-		return path
+		return path, "", ""
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return ""
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return "", "", ""
 	}
-	switch u.Hostname() {
-	case "localhost", "127.0.0.1", "::1":
-	default:
-		return ""
+	path = u.Path
+	if path == "" {
+		path = "/"
 	}
-	if u.Path == "" {
-		return "/"
+	port = u.Port()
+	if port == "" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1") {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
 	}
-	return u.Path
+	return path, strings.ToLower(u.Hostname()), port
 }
 
 // ResolveHTTPCalls produces ordinary reverse-reference edges from static HTTP routes.
-func ResolveHTTPCalls(symbols map[string][]Symbol, calls map[string][]HTTPCall) []Reference {
+func ResolveHTTPCalls(symbols map[string][]Symbol, calls map[string][]HTTPCall, services map[string]SpringService, connections map[string]map[string]bool) []Reference {
 	byMethod := make(map[string][]struct {
-		route HTTPRoute
-		id    string
+		route   HTTPRoute
+		id      string
+		service SpringService
 	})
-	for _, file := range symbols {
+	for path, file := range symbols {
 		for _, symbol := range file {
 			for _, route := range symbol.HTTPRoutes {
 				byMethod[route.Method] = append(byMethod[route.Method], struct {
-					route HTTPRoute
-					id    string
-				}{route, symbol.ID})
+					route   HTTPRoute
+					id      string
+					service SpringService
+				}{route, symbol.ID, services[path]})
 			}
 		}
 	}
 	var refs []Reference
-	for _, file := range calls {
+	for path, file := range calls {
+		caller := services[path]
 		for _, call := range file {
+			if call.URL != "" {
+				raw := resolveSpringProperties(call.URL, caller.Properties)
+				call.Route.Path, call.Host, call.Port = httpRequestAddress(raw)
+				if call.Route.Path == "" {
+					continue
+				}
+			}
+			var automatic, explicit, explicitAuthority []Reference
 			for _, method := range []string{call.Route.Method, "ANY"} {
 				for _, endpoint := range byMethod[method] {
-					if springRouteMatches(endpoint.route.Path, call.Route.Path) {
-						refs = append(refs, Reference{Caller: call.Caller, Target: endpoint.id, Position: call.Position})
+					if !springRouteMatches(springPath(endpoint.service.ContextPath, endpoint.route.Path), call.Route.Path) {
+						continue
+					}
+					ref := Reference{Caller: call.Caller, Target: endpoint.id, Position: call.Position}
+					matches := springServiceMatches(caller, endpoint.service, call)
+					if clients, configured := connections[endpoint.service.Root]; configured {
+						if !clients[caller.Root] {
+							continue
+						}
+						explicit = append(explicit, ref)
+						if matches {
+							explicitAuthority = append(explicitAuthority, ref)
+						}
+					} else if matches {
+						automatic = append(automatic, ref)
 					}
 				}
 			}
+			// Explicit topology disambiguates otherwise equivalent destinations. When
+			// several configured services fit a path, prefer the matching authority.
+			switch {
+			case len(explicitAuthority) > 0:
+				refs = append(refs, explicitAuthority...)
+			case len(automatic) > 0:
+				refs = append(refs, automatic...)
+			case len(explicit) > 0 && !springLoopbackHost(call.Host):
+				// An explicit connection can identify an otherwise unknown deployment alias.
+				// A literal loopback port is already a concrete destination.
+				refs = append(refs, explicit...)
+			}
 		}
 	}
+
 	return refs
 }
 
@@ -325,4 +394,119 @@ func springRouteMatches(pattern, path string) bool {
 		}
 	}
 	return true
+}
+
+func springLoopbackHost(host string) bool {
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+func springServiceMatches(caller, target SpringService, call HTTPCall) bool {
+	if call.Host == "" {
+		return caller.Root == target.Root
+	}
+	switch call.Host {
+	case "localhost", "127.0.0.1", "::1":
+		return target.Port != "" && target.Port == call.Port
+	default:
+		return target.Name != "" && strings.EqualFold(target.Name, call.Host) && (call.Port == "" || target.Port == call.Port)
+	}
+}
+
+func springVariableBaseURL(node *ast.Node, qualify func(string) string) string {
+	for _, child := range node.Children {
+		if base := springFactoryBaseURL(child, qualify); base != "" {
+			return base
+		}
+	}
+	return ""
+}
+
+func springFactoryBaseURL(node *ast.Node, qualify func(string) string) string {
+	if selector, args := javaInvocation(node); selector != nil && selector.Name == "create" && len(selector.Children) > 0 && selector.Children[0] != nil && qualify(selector.Children[0].Name) == webClient {
+		return literalHTTPRoute("GET", args).Path
+	}
+	if receiver, name, args := kotlinInvocation(node); receiver != nil && name == "create" && qualify(receiver.Name) == webClient {
+		return literalHTTPRoute("GET", args).Path
+	}
+	return ""
+}
+
+func springReceiverBaseURL(node *ast.Node, baseURLs map[string]string, qualify func(string) string) string {
+	if node == nil {
+		return ""
+	}
+	if base := baseURLs[node.Name]; base != "" {
+		return base
+	}
+	return springFactoryBaseURL(node, qualify)
+}
+
+func withSpringBaseURL(path, base string) string {
+	if base == "" || !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
+		return path
+	}
+	return strings.TrimRight(base, "/") + path
+}
+
+// springVariableURI records @Value injection and statically traceable URI builders.
+func springVariableURI(node *ast.Node, values map[string]string, qualify func(string) string) string {
+	for _, annotation := range springAnnotations(node) {
+		if qualify(annotation.Name) == "org.springframework.beans.factory.annotation.Value" {
+			for _, arg := range annotation.Children {
+				if arg != nil && arg.Type == "ASSIGNMENT" && len(arg.Children) == 2 {
+					arg = arg.Children[1]
+				}
+				if parts := springValues(arg, false); len(parts) == 1 {
+					return parts[0]
+				}
+			}
+		}
+	}
+	// The initializer follows the modifiers and declared type in the Java AST.
+	if node.Type == "VARIABLE" && len(node.Children) >= 3 {
+		return javaSpringURI(node.Children[len(node.Children)-1], values, qualify)
+	}
+	return ""
+}
+
+func javaSpringURI(node *ast.Node, values map[string]string, qualify func(string) string) string {
+	if node == nil {
+		return ""
+	}
+	if parts := springValues(node, false); len(parts) == 1 {
+		return parts[0]
+	}
+	if node.Type == "IDENTIFIER" {
+		return values[node.Name]
+	}
+	selector, args := javaInvocation(node)
+	if selector == nil || len(selector.Children) == 0 || selector.Children[0] == nil {
+		return ""
+	}
+	receiver := selector.Children[0]
+	if selector.Name == "fromUriString" && qualify(receiver.Name) == "org.springframework.web.util.UriComponentsBuilder" && len(args) == 1 {
+		return javaSpringURI(args[0], values, qualify)
+	}
+	base := javaSpringURI(receiver, values, qualify)
+	if base == "" {
+		return ""
+	}
+	switch selector.Name {
+	case "build", "toUri", "toUriString", "encode":
+		if len(args) == 0 {
+			return base
+		}
+	case "path", "pathSegment":
+		if len(args) != 1 || args[0] == nil {
+			return ""
+		}
+		part := javaSpringURI(args[0], values, qualify)
+		if part == "" && args[0].Type == "IDENTIFIER" {
+			part = "{" + args[0].Name + "}"
+		}
+		if part != "" {
+			return strings.TrimRight(base, "/") + "/" + strings.TrimLeft(part, "/")
+		}
+	}
+	return ""
 }

@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"maps"
 	"strings"
 
 	"github.com/seachicken/inga/go/internal/ast"
@@ -17,8 +18,8 @@ func Java(root *ast.Node) JavaAnalysis {
 	var result JavaAnalysis
 	var packageName string
 	imports := make(map[string]string)
-	var visit func(*ast.Node, *ast.Node, string, string, map[string][]string)
-	visit = func(node, parent *ast.Node, owner, caller string, methods map[string][]string) {
+	var visit func(*ast.Node, *ast.Node, string, string, map[string][]string, map[string]string)
+	visit = func(node, parent *ast.Node, owner, caller string, methods map[string][]string, variables map[string]string) {
 		if node == nil {
 			return
 		}
@@ -41,6 +42,12 @@ func Java(root *ast.Node) JavaAnalysis {
 			owner += node.Name
 			caller = ""
 			methods = make(map[string][]string)
+			variables = make(map[string]string)
+			for _, child := range node.Children {
+				if child != nil && child.Type == "VARIABLE" {
+					variables[child.Name] = javaQualifiedType(child.QualifiedName, packageName, imports)
+				}
+			}
 			class := JavaClass{ID: owner, Parent: javaSuperclass(node, packageName, imports)}
 			for _, child := range node.Children {
 				if child != nil && child.Type == "METHOD" && child.QualifiedName != "" && child.End >= child.Start {
@@ -53,6 +60,12 @@ func Java(root *ast.Node) JavaAnalysis {
 			if node.Name != "" {
 				result.Classes = append(result.Classes, class)
 			}
+		}
+		if node.Type == "METHOD" || node.Type == "BLOCK" {
+			variables = maps.Clone(variables)
+		}
+		if node.Type == "VARIABLE" && variables != nil {
+			variables[node.Name] = javaQualifiedType(node.QualifiedName, packageName, imports)
 		}
 		if node.End >= node.Start {
 			if node.Type == "METHOD" && node.QualifiedName != "" {
@@ -80,6 +93,25 @@ func Java(root *ast.Node) JavaAnalysis {
 						}
 					}
 				}
+				if node.Type == "METHOD_INVOCATION" && len(node.Children) > 0 {
+					selector := node.Children[0]
+					if selector != nil && selector.Type == "MEMBER_SELECT" {
+						receiverType := ""
+						if len(selector.Children) > 0 && selector.Children[0] != nil {
+							receiver := selector.Children[0]
+							if receiver.Type == "IDENTIFIER" {
+								receiverType = variables[receiver.Name]
+							}
+						}
+						if receiverType == "" && target != "" {
+							name, _, _ := strings.Cut(target, "-")
+							receiverType = javaQualifiedType(strings.TrimSuffix(name, "."+selector.Name), packageName, imports)
+						}
+						if receiverType != "" && (target == "" || !strings.HasPrefix(target, receiverType+".") || (len(node.Children) > 1 && !strings.Contains(target, "-"))) {
+							result.Calls = append(result.Calls, JavaCall{Owner: receiverType, Caller: caller, Name: selector.Name, Arguments: node.Children[1:], Position: node.Position})
+						}
+					}
+				}
 				for _, target := range targets {
 					result.References = append(result.References, Reference{
 						Caller: caller, Target: target, Position: node.Position,
@@ -89,13 +121,27 @@ func Java(root *ast.Node) JavaAnalysis {
 		}
 
 		for _, child := range node.Children {
-			visit(child, node, owner, caller, methods)
+			visit(child, node, owner, caller, methods, variables)
 		}
 	}
-	visit(root, nil, "", "", nil)
+	visit(root, nil, "", "", nil, nil)
 	attachSpringRoutes(root, result.Symbols)
 	result.HTTPCalls = springClientCalls(root, result.Symbols)
 	return result
+}
+
+// The Java parser may emit short receiver types when project dependencies are absent.
+func javaQualifiedType(name, packageName string, imports map[string]string) string {
+	if name == "" || strings.Contains(name, ".") || strings.ContainsAny(name, "<>[]") {
+		return name
+	}
+	if imported := imports[name]; imported != "" {
+		return imported
+	}
+	if packageName != "" {
+		return packageName + "." + name
+	}
+	return name
 }
 
 func javaClass(node *ast.Node) bool {
@@ -275,8 +321,8 @@ func JavaHierarchy(analyses map[string]JavaAnalysis) []Reference {
 	}
 	for _, analysis := range analyses {
 		for _, call := range analysis.Calls {
-			visited := map[string]bool{call.Owner: true}
-			for parent := classes[classes[call.Owner].Parent]; parent.ID != "" && !visited[parent.ID]; parent = classes[parent.Parent] {
+			visited := make(map[string]bool)
+			for parent := classes[call.Owner]; parent.ID != "" && !visited[parent.ID]; parent = classes[parent.Parent] {
 				visited[parent.ID] = true
 				var candidates []string
 				for _, method := range parent.Methods {

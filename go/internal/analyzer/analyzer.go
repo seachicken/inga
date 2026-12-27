@@ -35,5 +35,8 @@ type SourceRange struct{ Start, End int }
 type HTTPCall struct {
 	Caller   string
 	Route    HTTPRoute
+	Host     string
+	Port     string
+	URL      string
 	Position int
 }

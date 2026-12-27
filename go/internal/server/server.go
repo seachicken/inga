@@ -10,6 +10,9 @@ type Server struct {
 	protocol          *Protocol
 	config            json.RawMessage
 	OnInitialize      func() error
+	OnConfigUpdate    func(json.RawMessage) (json.RawMessage, error)
+	OnConfigUpdated   func()
+	OnModulePaths     func() ([]string, error)
 	OnDiffChanged     func(string, string) error
 	OnDocumentChanged func(string, int) error
 }
@@ -20,6 +23,8 @@ func New(input io.Reader, output io.Writer) *Server {
 		config:   json.RawMessage(`{"servers":[]}`),
 	}
 }
+
+func (s *Server) SetConfig(config json.RawMessage) { s.config = config }
 
 func (s *Server) Run() error {
 	for {
@@ -100,11 +105,31 @@ func (s *Server) handle(message Message) error {
 		result = json.RawMessage(`null`)
 	case "inga/getModulePaths":
 		result = json.RawMessage(`{"modulePaths":[]}`)
+		if s.OnModulePaths != nil {
+			paths, err := s.OnModulePaths()
+			if err != nil {
+				return err
+			}
+			result, err = json.Marshal(struct {
+				ModulePaths []string `json:"modulePaths"`
+			}{paths})
+			if err != nil {
+				return err
+			}
+		}
 	case "inga/getConfig":
 		result = s.config
 	case "inga/updateConfig":
 		if len(message.Params) != 0 && string(message.Params) != "null" {
-			s.config = message.Params
+			if s.OnConfigUpdate != nil {
+				updated, err := s.OnConfigUpdate(message.Params)
+				if err != nil {
+					return err
+				}
+				s.config = updated
+			} else {
+				s.config = message.Params
+			}
 		}
 		result = s.config
 	default:
@@ -113,5 +138,11 @@ func (s *Server) handle(message Message) error {
 	if len(message.ID) == 0 {
 		return nil
 	}
-	return s.protocol.Write(Message{JSONRPC: "2.0", ID: message.ID, Result: result})
+	if err := s.protocol.Write(Message{JSONRPC: "2.0", ID: message.ID, Result: result}); err != nil {
+		return err
+	}
+	if message.Method == "inga/updateConfig" && len(message.Params) != 0 && string(message.Params) != "null" && s.OnConfigUpdated != nil {
+		s.OnConfigUpdated()
+	}
+	return nil
 }

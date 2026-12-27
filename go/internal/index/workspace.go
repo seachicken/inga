@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 
 	"github.com/seachicken/inga/go/internal/analyzer"
@@ -24,6 +25,8 @@ type Workspace struct {
 	kotlinAnalyses map[string]analyzer.KotlinAnalysis
 	hierarchyDirty bool
 	httpCalls      map[string][]analyzer.HTTPCall
+	services       map[string]analyzer.SpringService
+	connections    map[string]map[string]bool
 }
 
 func NewWorkspace(root string) *Workspace {
@@ -37,6 +40,14 @@ func NewWorkspace(root string) *Workspace {
 		javaAnalyses:   make(map[string]analyzer.JavaAnalysis),
 		kotlinAnalyses: make(map[string]analyzer.KotlinAnalysis),
 	}
+}
+
+// SetHTTPConnections replaces explicit service topology and invalidates resolved edges.
+func (w *Workspace) SetHTTPConnections(connections map[string]map[string]bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.connections = connections
+	w.hierarchyDirty = true
 }
 
 func (w *Workspace) Get(path string) (json.RawMessage, bool) {
@@ -114,9 +125,20 @@ func (w *Workspace) Update(path string, parse func(string) (json.RawMessage, err
 func (w *Workspace) Impact(path string, start, end int) []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.references.Impact(w.changedSymbols(path, start, end))
+}
+
+// changedSymbols updates resolved references and returns declarations touched by a range.
+// The caller must hold w.mu.
+func (w *Workspace) changedSymbols(path string, start, end int) []string {
 	if w.hierarchyDirty {
 		references := append(analyzer.JavaHierarchy(w.javaAnalyses), analyzer.KotlinHierarchy(w.kotlinAnalyses)...)
-		references = append(references, analyzer.ResolveHTTPCalls(w.symbols, w.httpCalls)...)
+		paths := make([]string, 0, len(w.symbols))
+		for path := range w.symbols {
+			paths = append(paths, path)
+		}
+		w.services = analyzer.SpringServices(w.root, paths)
+		references = append(references, analyzer.ResolveHTTPCalls(w.symbols, w.httpCalls, w.services, w.connections)...)
 		w.references.Replace("", references)
 		w.hierarchyDirty = false
 	}
@@ -133,7 +155,99 @@ func (w *Workspace) Impact(path string, start, end int) []string {
 			}
 		}
 	}
-	return w.references.Impact(changed)
+	return changed
+}
+
+// ImpactedSymbol associates a reachable declaration with the origin in its own
+// service. An empty Origin denotes the original changed range.
+type ImpactedSymbol struct{ ID, Origin string }
+
+// ServiceConnection connects a calling declaration to the affected declaration
+// in another service.
+type ServiceConnection struct{ Caller, Target string }
+
+// ImpactTrace preserves service boundaries while traversing the reverse graph.
+func (w *Workspace) ImpactTrace(path string, start, end int) ([]ImpactedSymbol, []ServiceConnection) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	changed := w.changedSymbols(path, start, end)
+	services := make(map[string]string)
+	for file, symbols := range w.symbols {
+		for _, symbol := range symbols {
+			services[symbol.ID] = w.services[file].Root
+		}
+	}
+	var queue []ImpactedSymbol
+	visited := make(map[ImpactedSymbol]bool)
+	add := func(impact ImpactedSymbol) {
+		if !visited[impact] {
+			visited[impact] = true
+			queue = append(queue, impact)
+		}
+	}
+	anchors := make(map[string]string)
+	for _, id := range changed {
+		add(ImpactedSymbol{ID: id})
+		anchors[services[id]] = ""
+	}
+	boundaries := make(map[ServiceConnection]bool)
+	serviceEdges := make(map[string]map[string]bool)
+	for head := 0; head < len(queue); head++ {
+		current := queue[head]
+		for _, site := range w.references.Callers(current.ID) {
+			callerService, targetService := services[site.Caller], services[current.ID]
+			origin := current.Origin
+			if callerService != "" && targetService != "" && callerService != targetService {
+				// The service cards form a directed graph without cycles. Keep reachable
+				// declarations even when an HTTP dependency leads back to a service.
+				if serviceReaches(serviceEdges, targetService, callerService) {
+					origin = anchors[callerService]
+				} else {
+					if serviceEdges[callerService] == nil {
+						serviceEdges[callerService] = make(map[string]bool)
+					}
+					serviceEdges[callerService][targetService] = true
+					boundaries[ServiceConnection{Caller: site.Caller, Target: current.ID}] = true
+					origin = site.Caller
+					if _, seen := anchors[callerService]; !seen {
+						anchors[callerService] = origin
+					}
+				}
+			}
+			add(ImpactedSymbol{ID: site.Caller, Origin: origin})
+		}
+	}
+	connections := make([]ServiceConnection, 0, len(boundaries))
+	for connection := range boundaries {
+		connections = append(connections, connection)
+	}
+	sort.Slice(connections, func(i, j int) bool {
+		if connections[i].Caller != connections[j].Caller {
+			return connections[i].Caller < connections[j].Caller
+		}
+		return connections[i].Target < connections[j].Target
+	})
+	return queue, connections
+}
+
+func serviceReaches(edges map[string]map[string]bool, from, to string) bool {
+	seen := make(map[string]bool)
+	queue := []string{from}
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		if current == to {
+			return true
+		}
+		if seen[current] {
+			continue
+		}
+		seen[current] = true
+		for next := range edges[current] {
+			queue = append(queue, next)
+		}
+	}
+	return false
 }
 
 // ReplaceAnalysis indexes an already analyzed source file.
@@ -148,8 +262,9 @@ func (w *Workspace) ReplaceAnalysis(path string, analysis analyzer.Analysis) {
 
 // LocatedSymbol identifies a declaration within the workspace.
 type LocatedSymbol struct {
-	Path   string
-	Symbol analyzer.Symbol
+	Path        string
+	Symbol      analyzer.Symbol
+	ServiceRoot string
 }
 
 // Locations returns declarations for the requested symbols.
@@ -164,7 +279,7 @@ func (w *Workspace) Locations(ids []string) []LocatedSymbol {
 	for path, symbols := range w.symbols {
 		for _, symbol := range symbols {
 			if wanted[symbol.ID] {
-				result = append(result, LocatedSymbol{Path: path, Symbol: symbol})
+				result = append(result, LocatedSymbol{Path: path, Symbol: symbol, ServiceRoot: w.services[path].Root})
 			}
 		}
 	}
