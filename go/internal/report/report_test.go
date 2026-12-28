@@ -62,3 +62,44 @@ func Test_TrackAnalysisClearsProgressOnFailure(t *testing.T) {
 		t.Fatalf("progress was not cleared: %s, %v", data, err)
 	}
 }
+
+func Test_TrackAnalysisReportsSymbolTargets(t *testing.T) {
+	directory := t.TempDir()
+	first := Position{Path: "main.go", Name: "first", Line: 3, Offset: 6}
+	second := Position{Path: "main.go", Name: "second", Line: 8, Offset: 6}
+	path := filepath.Join(directory, "progress.json")
+	read := func() (bool, []Position) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return false, nil
+		}
+		var progress struct {
+			Analyzing bool       `json:"analyzing"`
+			Positions []Position `json:"positions"`
+		}
+		if err := json.Unmarshal(data, &progress); err != nil {
+			t.Fatal(err)
+		}
+		return progress.Analyzing, progress.Positions
+	}
+	err := trackAnalysisWithProgress(directory, 0, []Position{first}, func(update func([]Position)) error {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if active, positions := read(); active && reflect.DeepEqual(positions, []Position{first}) {
+				update([]Position{second})
+				if active, positions := read(); !active || !reflect.DeepEqual(positions, []Position{second}) {
+					return errors.New("updated target was not published")
+				}
+				return nil
+			}
+			time.Sleep(time.Millisecond)
+		}
+		return errors.New("initial target was not published")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active, positions := read(); active || len(positions) != 0 {
+		t.Fatalf("progress targets remained after analysis: %v %v", active, positions)
+	}
+}

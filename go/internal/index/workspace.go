@@ -162,9 +162,10 @@ func (w *Workspace) changedSymbols(path string, start, end int) []string {
 	return changed
 }
 
-// ImpactedSymbol associates a reachable declaration with the origin in its own
-// service. An empty Origin denotes the original changed range.
-type ImpactedSymbol struct{ ID, Origin string }
+// ImpactedSymbol associates a reachable declaration with the symbol from which
+// the impact originates in its local service. OriginPath identifies the actual
+// changed file when the origin is a declaration selected by a diff range.
+type ImpactedSymbol struct{ ID, Origin, OriginPath string }
 
 // ServiceConnection connects a calling declaration to the affected declaration
 // in another service.
@@ -181,44 +182,51 @@ func (w *Workspace) ImpactTrace(path string, start, end int) ([]ImpactedSymbol, 
 			services[symbol.ID] = w.services[file].Root
 		}
 	}
-	var queue []ImpactedSymbol
-	visited := make(map[ImpactedSymbol]bool)
-	add := func(impact ImpactedSymbol) {
-		if !visited[impact] {
-			visited[impact] = true
-			queue = append(queue, impact)
-		}
-	}
-	anchors := make(map[string]string)
-	for _, id := range changed {
-		add(ImpactedSymbol{ID: id})
-		anchors[services[id]] = ""
-	}
+	var impacts []ImpactedSymbol
+	seenImpacts := make(map[ImpactedSymbol]bool)
 	boundaries := make(map[ServiceConnection]bool)
 	serviceEdges := make(map[string]map[string]bool)
-	for head := 0; head < len(queue); head++ {
-		current := queue[head]
-		for _, site := range w.references.Callers(current.ID) {
-			callerService, targetService := services[site.Caller], services[current.ID]
-			origin := current.Origin
-			if callerService != "" && targetService != "" && callerService != targetService {
-				// The service cards form a directed graph without cycles. Keep reachable
-				// declarations even when an HTTP dependency leads back to a service.
-				if serviceReaches(serviceEdges, targetService, callerService) {
-					origin = anchors[callerService]
-				} else {
-					if serviceEdges[callerService] == nil {
-						serviceEdges[callerService] = make(map[string]bool)
+	// Trace each changed declaration independently. A diff hunk can touch
+	// several declarations whose callers (and therefore impacts) differ.
+	for _, id := range changed {
+		seed := ImpactedSymbol{ID: id, Origin: id, OriginPath: path}
+		queue := []ImpactedSymbol{seed}
+		visited := map[ImpactedSymbol]bool{seed: true}
+		anchors := map[string]ImpactedSymbol{services[id]: seed}
+		for head := 0; head < len(queue); head++ {
+			current := queue[head]
+			if !seenImpacts[current] {
+				seenImpacts[current] = true
+				impacts = append(impacts, current)
+			}
+			for _, site := range w.references.Callers(current.ID) {
+				callerService, targetService := services[site.Caller], services[current.ID]
+				next := ImpactedSymbol{ID: site.Caller, Origin: current.Origin, OriginPath: current.OriginPath}
+				if callerService != "" && targetService != "" && callerService != targetService {
+					// Preserve the existing acyclic service topology and use
+					// the local declaration as the origin in each caller service.
+					anchor := ImpactedSymbol{ID: site.Caller, Origin: site.Caller}
+					if serviceReaches(serviceEdges, targetService, callerService) {
+						if previous, ok := anchors[callerService]; ok {
+							anchor = previous
+						}
+					} else {
+						if serviceEdges[callerService] == nil {
+							serviceEdges[callerService] = make(map[string]bool)
+						}
+						serviceEdges[callerService][targetService] = true
+						boundaries[ServiceConnection{Caller: site.Caller, Target: current.ID}] = true
 					}
-					serviceEdges[callerService][targetService] = true
-					boundaries[ServiceConnection{Caller: site.Caller, Target: current.ID}] = true
-					origin = site.Caller
-					if _, seen := anchors[callerService]; !seen {
-						anchors[callerService] = origin
+					if _, ok := anchors[callerService]; !ok {
+						anchors[callerService] = anchor
 					}
+					next.Origin, next.OriginPath = anchor.Origin, anchor.OriginPath
+				}
+				if !visited[next] {
+					visited[next] = true
+					queue = append(queue, next)
 				}
 			}
-			add(ImpactedSymbol{ID: site.Caller, Origin: origin})
 		}
 	}
 	connections := make([]ServiceConnection, 0, len(boundaries))
@@ -231,7 +239,7 @@ func (w *Workspace) ImpactTrace(path string, start, end int) ([]ImpactedSymbol, 
 		}
 		return connections[i].Target < connections[j].Target
 	})
-	return queue, connections
+	return impacts, connections
 }
 
 func serviceReaches(edges map[string]map[string]bool, from, to string) bool {
@@ -269,6 +277,24 @@ type LocatedSymbol struct {
 	Path        string
 	Symbol      analyzer.Symbol
 	ServiceRoot string
+}
+
+// ChangedLocations resolves the declarations in a changed range before tracing
+// their references, so live progress can identify the actual analysis targets.
+func (w *Workspace) ChangedLocations(path string, start, end int) []LocatedSymbol {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	wanted := make(map[string]bool)
+	for _, id := range w.changedSymbols(path, start, end) {
+		wanted[id] = true
+	}
+	var locations []LocatedSymbol
+	for _, symbol := range w.symbols[path] {
+		if wanted[symbol.ID] {
+			locations = append(locations, LocatedSymbol{Path: path, Symbol: symbol, ServiceRoot: w.services[path].Root})
+		}
+	}
+	return locations
 }
 
 // Locations returns declarations for the requested symbols.

@@ -100,8 +100,18 @@ func main() {
 		}
 		service.OnDiffChanged = func(patch, uri string) error {
 			lastPatch = patch
-			return report.TrackAnalysis(*outputPath, func() error {
-				_, results, err := analyze(*root, *home, strings.NewReader(patch), includePatterns, excludePatterns, settings)
+			var initial []report.Position
+			if uri != "" {
+				line := 0
+				if uri == activeURI {
+					line = activeLine
+				}
+				if target := activePosition(*root, uri, line, currentResults); target != nil {
+					initial = append(initial, *target)
+				}
+			}
+			return report.TrackAnalysisWithProgress(*outputPath, initial, func(update func([]report.Position)) error {
+				_, results, err := analyzeWithProgress(*root, *home, strings.NewReader(patch), includePatterns, excludePatterns, settings, update)
 				if err != nil {
 					return err
 				}
@@ -148,6 +158,10 @@ func run(root, home, patch, outputPath string, stdin io.Reader, stdout io.Writer
 }
 
 func analyze(root, home string, input io.Reader, include, exclude []string, settings config.Config) ([]string, [][]report.Entry, error) {
+	return analyzeWithProgress(root, home, input, include, exclude, settings, nil)
+}
+
+func analyzeWithProgress(root, home string, input io.Reader, include, exclude []string, settings config.Config, update func([]report.Position)) ([]string, [][]report.Entry, error) {
 	ranges, err := diff.Parse(input)
 	if err != nil {
 		return nil, nil, err
@@ -260,11 +274,19 @@ func analyze(root, home string, input io.Reader, include, exclude []string, sett
 		if err != nil {
 			return nil, nil, err
 		}
+		if update != nil {
+			var targets []report.Position
+			for _, location := range workspace.ChangedLocations(changed.Path, start, end) {
+				line, column := position.LineColumn(string(content), location.Symbol.Position, language != source.Go)
+				targets = append(targets, report.Position{Path: location.Path, Name: location.Symbol.Name, Line: line, Offset: column})
+			}
+			update(targets)
+		}
 		impacts, connections := workspace.ImpactTrace(changed.Path, start, end)
 		ids := make([]string, 0, len(impacts))
 		for _, impact := range impacts {
 			affected[impact.ID] = struct{}{}
-			ids = append(ids, impact.ID)
+			ids = append(ids, impact.ID, impact.Origin)
 		}
 		origin := report.Position{Path: changed.Path, Line: changed.Start, Offset: 1}
 		entries, err := impactEntries(root, workspace.Locations(ids), impacts, connections, origin)
@@ -307,7 +329,9 @@ func impactEntries(root string, locations []index.LocatedSymbol, impacts []index
 		if impact.Origin != "" {
 			origins = nil
 			for _, source := range declarations[impact.Origin] {
-				origins = append(origins, source.position)
+				if impact.OriginPath == "" || source.location.Path == impact.OriginPath {
+					origins = append(origins, source.position)
+				}
 			}
 		}
 		for _, target := range declarations[impact.ID] {

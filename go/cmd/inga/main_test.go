@@ -3,9 +3,11 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/seachicken/inga/go/internal/analyzer"
+	"github.com/seachicken/inga/go/internal/config"
 	"github.com/seachicken/inga/go/internal/index"
 	"github.com/seachicken/inga/go/internal/report"
 )
@@ -53,11 +55,86 @@ func Test_ServiceConnectionReport(t *testing.T) {
 		if entry.Service == "api" && (entry.Origin.Path != api || entry.Origin.Name != "client") {
 			t.Errorf("remote origin leaked into api card: %+v", entry)
 		}
-		if entry.Service == "users" && entry.Origin.Path != users {
+		if entry.Service == "users" && (entry.Origin.Path != users || entry.Origin.Name != "service") {
 			t.Errorf("incorrect users origin: %+v", entry)
 		}
 	}
 	if count != 1 {
 		t.Fatalf("got %d connections", count)
+	}
+}
+
+// A single diff range can modify several declarations. Each reachable caller
+// must be attributed to the declaration it actually depends on.
+func Test_ChangedDeclarationOrigins(t *testing.T) {
+	root := t.TempDir()
+	const path = "sample.go"
+	for name, contents := range map[string]string{
+		"go.mod": "module example.com/sample\n\ngo 1.23\n",
+		path: `package sample
+
+type Record struct {
+	Value int
+}
+
+func first() int { return 1 }
+func second() int { return 2 }
+func callerFirst() int { return first() }
+func callerSecond() int { return second() }
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	patch := `diff --git a/sample.go b/sample.go
+--- a/sample.go
++++ b/sample.go
+@@ -4 +4 @@
+- Value string
++ Value int
+@@ -7,2 +7,2 @@
+-func first() int { return 0 }
+-func second() int { return 0 }
++func first() int { return 1 }
++func second() int { return 2 }
+`
+	var targets []report.Position
+	_, results, err := analyzeWithProgress(root, "", strings.NewReader(patch), nil, nil, config.Config{}, func(positions []report.Position) {
+		targets = append(targets, positions...)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]struct {
+		name string
+		line int
+	}{
+		"Record":       {"Record", 3},
+		"first":        {"first", 7},
+		"callerFirst":  {"first", 7},
+		"second":       {"second", 8},
+		"callerSecond": {"second", 8},
+	}
+	if len(targets) != 3 || targets[0].Name != "Record" || targets[1].Name != "first" || targets[2].Name != "second" {
+		t.Fatalf("unexpected analysis targets: %+v", targets)
+	}
+	seen := make(map[string]bool)
+	for _, group := range results {
+		for _, entry := range group {
+			if entry.Type != "entrypoint" {
+				continue
+			}
+			expected, ok := want[entry.Entrypoint.Name]
+			if !ok || entry.Origin.Name != expected.name || entry.Origin.Line != expected.line || entry.Origin.Path != path {
+				t.Errorf("unexpected origin for %s: %+v", entry.Entrypoint.Name, entry.Origin)
+			}
+			seen[entry.Entrypoint.Name] = true
+		}
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("missing impact for %s", name)
+		}
 	}
 }
