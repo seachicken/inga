@@ -3,14 +3,21 @@ package analyzer
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/seachicken/inga/go/internal/parser"
+	"github.com/seachicken/inga/go/internal/position"
 )
 
-// The JavaScript AST parser provides JSX element ranges which are absent from
-// the language service's navigation tree. Reference resolution still uses tsserver.
-func (f *typeScriptFile) addJSX(data json.RawMessage) error {
+// The syntax tree supplements navigation with JSX elements and type-literal
+// properties that the language service does not list.
+func (f *typeScriptFile) addSyntaxDeclarations(data json.RawMessage) error {
 	var root any
 	if err := json.Unmarshal(data, &root); err != nil {
 		return err
+	}
+	seen := make(map[string]bool)
+	for _, declaration := range f.declarations {
+		seen[declaration.ID] = true
 	}
 	var visit func(any)
 	visit = func(value any) {
@@ -29,6 +36,24 @@ func (f *typeScriptFile) addJSX(data json.RawMessage) error {
 				}
 			case "JsxSelfClosingElement":
 				tag, _ = node["tagName"].(map[string]any)
+			}
+			if kind == "PropertySignature" {
+				nameNode, _ := node["name"].(map[string]any)
+				name, _ := nameNode["escapedText"].(string)
+				start, startOK := node["start"].(float64)
+				end, endOK := node["end"].(float64)
+				pos, posOK := nameNode["start"].(float64)
+				if name == "" {
+					name, _ = nameNode["text"].(string)
+				}
+				if name != "" && startOK && endOK && posOK {
+					id := typeScriptID(f.path, name, int(pos))
+					if !seen[id] {
+						seen[id] = true
+						line, column := position.LineColumn(f.content, int(pos), true)
+						f.declarations = append(f.declarations, typeScriptDeclaration{Symbol: Symbol{ID: id, Name: name, Start: int(start), End: int(end), Position: int(pos), Field: true}, kind: "property", lookup: &parser.TypeScriptPosition{Line: line, Offset: column}})
+					}
+				}
 			}
 			if tag != nil {
 				name := jsxTagName(tag)

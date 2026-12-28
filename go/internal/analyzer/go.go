@@ -9,6 +9,7 @@ import (
 	"sort"
 
 	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/types/objectpath"
 )
 
 // Go extracts declarations and statically resolved references from a
@@ -16,45 +17,110 @@ import (
 func Go(file *ast.File, files *token.FileSet, info *types.Info) Analysis {
 	var result Analysis
 
-	addDeclaration := func(name *ast.Ident, node ast.Node) {
-		id := goSymbolID(info.Defs[name])
+	var encoder objectpath.Encoder
+	fieldIDs := make(map[*types.Var]string)
+	idOf := func(object types.Object) string {
+		field, ok := object.(*types.Var)
+		if !ok || !field.IsField() {
+			return goSymbolID(object)
+		}
+		field = field.Origin()
+		if id, ok := fieldIDs[field]; ok {
+			return id
+		}
+		id := ""
+		if field.Pkg() != nil {
+			if path, err := encoder.For(field); err == nil {
+				id = field.Pkg().Path() + ".field:" + string(path)
+			}
+		}
+		fieldIDs[field] = id
+		return id
+	}
+	addDeclaration := func(object types.Object, node ast.Node, field bool) {
+		id := idOf(object)
 		if id == "" {
 			return
 		}
-		result.Symbols = append(result.Symbols, Symbol{
-			ID: id, Name: name.Name,
-			Start:    files.Position(node.Pos()).Offset,
-			End:      files.Position(node.End()).Offset,
-			Position: files.Position(name.Pos()).Offset,
-		})
-		ast.Inspect(node, func(node ast.Node) bool {
-			identifier, ok := node.(*ast.Ident)
-			if !ok {
-				return true
+		start, end := node.Pos(), node.End()
+		if declaration, ok := node.(*ast.Field); ok {
+			if declaration.Doc != nil {
+				start = declaration.Doc.Pos()
 			}
-			target := goSymbolID(info.Uses[identifier])
-			if target != "" {
-				result.References = append(result.References, Reference{
-					Caller: id, Target: target,
-					Position: files.Position(identifier.Pos()).Offset,
-				})
+			if declaration.Comment != nil {
+				end = declaration.Comment.End()
+			}
+		}
+		result.Symbols = append(result.Symbols, Symbol{
+			ID: id, Name: object.Name(), Field: field,
+			Start: files.Position(start).Offset, End: files.Position(end).Offset,
+			Position: files.Position(object.Pos()).Offset,
+		})
+		addReference := func(target types.Object, position token.Pos) {
+			if targetID := idOf(target); targetID != "" && targetID != id {
+				result.References = append(result.References, Reference{Caller: id, Target: targetID, Position: files.Position(position).Offset})
+			}
+		}
+		ast.Inspect(node, func(child ast.Node) bool {
+			switch child := child.(type) {
+			case *ast.Ident:
+				addReference(info.Uses[child], child.Pos())
+			case *ast.CompositeLit:
+				// A positional struct literal references its fields in order.
+				// Keyed fields are handled by the identifier references below.
+				if typ := info.TypeOf(child); typ != nil {
+					if structure, ok := types.Unalias(typ).Underlying().(*types.Struct); ok {
+						for i, element := range child.Elts {
+							if _, keyed := element.(*ast.KeyValueExpr); !keyed && i < structure.NumFields() {
+								addReference(structure.Field(i), element.Pos())
+							}
+						}
+					}
+				}
 			}
 			return true
 		})
+	}
+	var addStructFields func(*ast.StructType, *types.Struct)
+	addStructFields = func(node *ast.StructType, structure *types.Struct) {
+		if node.Fields == nil || structure == nil {
+			return
+		}
+		index := 0
+		for _, field := range node.Fields.List {
+			count := max(1, len(field.Names))
+			for i := 0; i < count && index < structure.NumFields(); i++ {
+				addDeclaration(structure.Field(index), field, true)
+				index++
+			}
+			if nested, ok := field.Type.(*ast.StructType); ok {
+				if typ := info.TypeOf(nested); typ != nil {
+					if child, ok := typ.Underlying().(*types.Struct); ok {
+						addStructFields(nested, child)
+					}
+				}
+			}
+		}
 	}
 
 	for _, declaration := range file.Decls {
 		switch declaration := declaration.(type) {
 		case *ast.FuncDecl:
-			addDeclaration(declaration.Name, declaration)
+			addDeclaration(info.Defs[declaration.Name], declaration, false)
 		case *ast.GenDecl:
 			for _, specification := range declaration.Specs {
 				switch specification := specification.(type) {
 				case *ast.TypeSpec:
-					addDeclaration(specification.Name, specification)
+					object := info.Defs[specification.Name]
+					addDeclaration(object, specification, false)
+					if node, ok := specification.Type.(*ast.StructType); ok && object != nil {
+						if structure, ok := object.Type().Underlying().(*types.Struct); ok {
+							addStructFields(node, structure)
+						}
+					}
 				case *ast.ValueSpec:
 					for _, name := range specification.Names {
-						addDeclaration(name, specification)
+						addDeclaration(info.Defs[name], specification, false)
 					}
 				}
 			}

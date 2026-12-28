@@ -110,13 +110,13 @@ func callerSecond() int { return second() }
 		name string
 		line int
 	}{
-		"Record":       {"Record", 3},
+		"Value":        {"Value", 4},
 		"first":        {"first", 7},
 		"callerFirst":  {"first", 7},
 		"second":       {"second", 8},
 		"callerSecond": {"second", 8},
 	}
-	if len(targets) != 3 || targets[0].Name != "Record" || targets[1].Name != "first" || targets[2].Name != "second" {
+	if len(targets) != 3 || targets[0].Name != "Value" || targets[1].Name != "first" || targets[2].Name != "second" {
 		t.Fatalf("unexpected analysis targets: %+v", targets)
 	}
 	seen := make(map[string]bool)

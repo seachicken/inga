@@ -70,3 +70,44 @@ func Test_IntegrationTypeScriptResolvesTypedMethodsAndAliasedImports(t *testing.
 		}
 	}
 }
+
+func Test_IntegrationTypeScriptAndJavaScriptFieldImpact(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"tsconfig.json": `{"compilerOptions":{"allowJs":true},"include":["**/*"]}`,
+		"fields.ts":     "export type Request = {\n topic: string;\n brokerId: string;\n};\nexport function readTopic(r: Request) { return r.topic; }\nexport function readBroker(r: Request) { return r.brokerId; }\nexport function handler(r: Request) { return readBroker(r); }\n",
+		"fields.js":     "export const options = {\n topic: 'a',\n brokerId: 'b'\n};\nexport function readTopic() { return options.topic; }\nexport function readBroker() { return options.brokerId; }\nexport function handler() { return readBroker(); }\n",
+	}
+	for path, content := range files {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changes := []diff.Range{{Path: "fields.ts", Start: 3, End: 3}, {Path: "fields.js", Start: 3, End: 3}}
+	analyses, err := analyzer.TypeScriptProject(root, []string{"fields.ts", "fields.js"}, changes, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace := NewWorkspace(root)
+	for path, analysis := range analyses {
+		workspace.ReplaceAnalysis(path, analysis)
+	}
+	for _, change := range changes {
+		start, end, err := position.UTF16TrimmedRange(files[change.Path], 3, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]bool{}
+		for _, location := range workspace.Locations(workspace.Impact(change.Path, start, end)) {
+			got[location.Symbol.Name] = true
+		}
+		for _, want := range []string{"brokerId", "readBroker", "handler"} {
+			if !got[want] {
+				t.Errorf("%s missing %s: %v", change.Path, want, got)
+			}
+		}
+		if len(got) != 3 {
+			t.Errorf("%s unexpected impact: %v", change.Path, got)
+		}
+	}
+}

@@ -93,9 +93,10 @@ func (f *typeScriptFile) addDeclaration(item parser.TypeScriptNavigation, parent
 	case "alias", "const", "let", "var", "local var", "function", "local function", "method", "getter", "setter", "constructor", "class", "interface", "type", "enum", "enum member", "module":
 		// These are declarations that can be queried by name in the language service.
 	case "property":
-		// Object literal members are covered by their containing variable. Class
-		// and interface fields have independent identities and references.
-		if parentKind != "class" && parentKind != "interface" && parentKind != "type" {
+		// Class, interface and object-literal members are independently queried.
+		switch parentKind {
+		case "class", "interface", "type", "const", "let", "var", "local var", "property":
+		default:
 			kind = ""
 		}
 	default:
@@ -114,13 +115,13 @@ func (f *typeScriptFile) addDeclaration(item parser.TypeScriptNavigation, parent
 		if valid && len(ranges) > 0 {
 			id := typeScriptID(f.path, item.Text, pos)
 			declaration := typeScriptDeclaration{
-				Symbol: Symbol{ID: id, Name: item.Text, Start: ranges[0].Start, End: ranges[0].End, Position: pos, MappingRanges: ranges[1:]},
+				Symbol: Symbol{ID: id, Name: item.Text, Start: ranges[0].Start, End: ranges[0].End, Position: pos, MappingRanges: ranges[1:], Field: kind == "property"},
 				kind:   kind, lookup: &lookup,
 			}
 			f.declarations = append(f.declarations, declaration)
 			// A value initialized inside a declaration is part of its execution,
 			// even when no other statement reads the local binding.
-			if parent != "" && (kind == "const" || kind == "let" || kind == "var" || kind == "local var" || kind == "property") {
+			if parent != "" && (kind == "const" || kind == "let" || kind == "var" || kind == "local var") {
 				f.analysis.References = append(f.analysis.References, Reference{Caller: parent, Target: id, Position: pos})
 			}
 			parent, parentKind = id, kind
@@ -170,7 +171,7 @@ func TypeScriptChangedSymbols(symbols []Symbol, start, end int) []string {
 			result = append(result, candidate.id)
 		}
 	}
-	return result
+	return PreferChangedFields(symbols, result, start, end)
 }
 
 // declarationsAt returns the most specific declaration or JSX element enclosing
@@ -254,21 +255,32 @@ func TypeScriptProject(root string, paths []string, changes []diff.Range, stderr
 		}
 	}
 
-	// JSX syntax is needed only in edited files and files reached through a
-	// reference. Navigation and reference queries can handle the rest directly.
-	ensureJSX := func(file *typeScriptFile) error {
+	// Syntax supplements navigation for JSX and type-literal members.
+	// Reference resolution remains the responsibility of tsserver.
+	ensureSyntax := func(file *typeScriptFile) error {
 		if file.jsxIndexed {
 			return nil
 		}
 		file.jsxIndexed = true
 		extension := filepath.Ext(file.path)
-		if extension != ".tsx" && extension != ".jsx" && !((extension == ".js" || extension == ".mjs" || extension == ".cjs") && strings.Contains(file.content, "<")) {
+		needsJSX := extension == ".tsx" || extension == ".jsx" || ((extension == ".js" || extension == ".mjs" || extension == ".cjs") && strings.Contains(file.content, "<"))
+		needsFields := false
+		for _, declaration := range file.declarations {
+			if declaration.kind == "type" {
+				needsFields = true
+				break
+			}
+		}
+		if !needsJSX && !needsFields {
 			return nil
 		}
 		if syntaxParser == nil {
 			var err error
 			syntaxParser, err = parser.StartTypeScriptParser(ctx, root, stderr)
 			if err != nil {
+				if !needsJSX {
+					return nil
+				} // Plain TypeScript still works with tsserver alone.
 				return err
 			}
 		}
@@ -277,14 +289,14 @@ func TypeScriptProject(root string, paths []string, changes []diff.Range, stderr
 			return fmt.Errorf("parse JSX in %s: %w", file.path, err)
 		}
 		previous := len(file.declarations)
-		if err := file.addJSX(ast); err != nil {
+		if err := file.addSyntaxDeclarations(ast); err != nil {
 			return fmt.Errorf("index JSX in %s: %w", file.path, err)
 		}
 		jsx := file.declarations[previous:]
 		sort.SliceStable(jsx, func(i, j int) bool { return jsx[i].Position < jsx[j].Position })
 		for _, declaration := range jsx {
 			file.analysis.Symbols = append(file.analysis.Symbols, declaration.Symbol)
-			lookup[declaration.ID] = typeScriptLocation{file: file}
+			lookup[declaration.ID] = typeScriptLocation{file: file, pos: declaration.lookup}
 		}
 		return nil
 	}
@@ -302,7 +314,7 @@ func TypeScriptProject(root string, paths []string, changes []diff.Range, stderr
 		if file == nil {
 			continue
 		}
-		if err := ensureJSX(file); err != nil {
+		if err := ensureSyntax(file); err != nil {
 			return nil, err
 		}
 		start, end, err := position.UTF16TrimmedRange(file.content, change.Start, change.End)
@@ -338,7 +350,7 @@ func TypeScriptProject(root string, paths []string, changes []diff.Range, stderr
 			if file == nil {
 				continue
 			}
-			if err := ensureJSX(file); err != nil {
+			if err := ensureSyntax(file); err != nil {
 				return nil, err
 			}
 			offset, valid := file.offset(reference.Start)

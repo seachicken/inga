@@ -148,3 +148,49 @@ func Test_IntegrationJVMSpringInterfaceImplementationImpact(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+func Test_IntegrationJVMFieldImpact(t *testing.T) {
+	home, err := filepath.Abs("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if override := os.Getenv("INGA_TEST_PARSER_HOME"); override != "" {
+		home = override
+	}
+	for _, test := range []struct {
+		path, content string
+		language      source.Language
+	}{
+		{"Request.java", "package demo;\nclass Request {\n String topic;\n String brokerId;\n String readTopic() { return topic; }\n String readBroker() { return this.brokerId; }\n String handler() { return readBroker(); }\n String shadow(String brokerId) { return brokerId; }\n}\n", source.Java},
+		{"Request.kt", "package demo\ndata class Request(\n val topic: String,\n val brokerId: String\n) {\n fun readTopic(): String { return topic }\n fun readBroker(): String { return this.brokerId }\n fun handler(): String { return readBroker() }\n fun shadow(brokerId: String): String { return brokerId }\n}\n", source.Kotlin},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			root := t.TempDir()
+			process, err := parser.StartLanguage(context.Background(), io.Discard, home, test.language)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer process.Close()
+			if err := os.WriteFile(filepath.Join(root, test.path), []byte(test.content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			workspace := NewWorkspace(root)
+			if err := workspace.Update(test.path, func(path string) (json.RawMessage, error) { return process.ParseFile(test.language, path, nil) }); err != nil {
+				t.Fatal(err)
+			}
+			start := strings.Index(test.content, "brokerId")
+			got := map[string]bool{}
+			for _, location := range workspace.Locations(workspace.Impact(test.path, start, start+len("brokerId"))) {
+				got[location.Symbol.Name] = true
+			}
+			for _, want := range []string{"brokerId", "readBroker", "handler"} {
+				if !got[want] {
+					t.Errorf("missing %s: %v", want, got)
+				}
+			}
+			if len(got) != 3 {
+				t.Errorf("unexpected impact: %v", got)
+			}
+		})
+	}
+}

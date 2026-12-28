@@ -30,7 +30,7 @@ func Test_TypeScriptFindsNestedJSXEntrypoint(t *testing.T) {
 	file := newTypeScriptFile("src/App.tsx", string(make([]byte, 80)))
 	file.declarations = append(file.declarations, typeScriptDeclaration{Symbol: Symbol{ID: "App", Start: 0, End: 80}, kind: "function"})
 	data := json.RawMessage(`{"statements":[{"kindName":"JsxElement","start":10,"end":70,"openingElement":{"tagName":{"escapedText":"div","start":11}},"children":[{"kindName":"JsxSelfClosingElement","start":25,"end":55,"tagName":{"escapedText":"input","start":26}}]}]}`)
-	if err := file.addJSX(data); err != nil {
+	if err := file.addSyntaxDeclarations(data); err != nil {
 		t.Fatal(err)
 	}
 	if got := file.declarationsAt(36); !reflect.DeepEqual(got, []string{typeScriptID(file.path, "input", 26)}) {

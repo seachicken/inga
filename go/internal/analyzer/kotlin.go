@@ -4,14 +4,16 @@ import (
 	"maps"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/seachicken/inga/go/internal/ast"
 )
 
 type KotlinAnalysis struct {
 	Analysis
-	Classes []KotlinClass
-	Calls   []KotlinCall
+	Classes          []KotlinClass
+	Calls            []KotlinCall
+	PropertyAccesses []KotlinPropertyAccess
 }
 
 type KotlinClass struct {
@@ -29,8 +31,19 @@ type KotlinCall struct {
 	Super     bool
 }
 
-// Kotlin extracts function declarations and basic calls from the Kotlin parser.
+type KotlinPropertyAccess struct {
+	Owner, Caller, Name, Fallback string
+	Position                      int
+}
+
+// Kotlin extracts declarations and references from the Kotlin parser.
 func Kotlin(root *ast.Node) KotlinAnalysis {
+	return KotlinWithSource(root, "")
+}
+
+// KotlinWithSource uses the source prefix to distinguish primary constructor
+// properties (val/var) from ordinary parameters; the parser omits those tokens.
+func KotlinWithSource(root *ast.Node, content string) KotlinAnalysis {
 	var result KotlinAnalysis
 	if root == nil {
 		return result
@@ -63,12 +76,19 @@ func Kotlin(root *ast.Node) KotlinAnalysis {
 		return kotlinQualifiedName(root.PackageName, name)
 	}
 	methods := make(map[string]bool)
-	var collect func(*ast.Node, string)
-	collect = func(node *ast.Node, owner string) {
+	properties := make(map[string]bool)
+	propertyNodes := make(map[*ast.Node]string)
+	propertyTypes := make(map[string]string)
+	units := utf16.Encode([]rune(content))
+	var collect func(*ast.Node, string, bool)
+	collect = func(node *ast.Node, owner string, constructor bool) {
 		if node == nil {
 			return
 		}
-		if node.Type == "CLASS" && node.Name != "" {
+		if node.Type == "CLASS" || node.Type == "OBJECT_DECLARATION" {
+			constructor = false
+		}
+		if (node.Type == "CLASS" || node.Type == "OBJECT_DECLARATION") && node.Name != "" {
 			owner = kotlinQualifiedName(owner, node.Name)
 			class := KotlinClass{ID: owner}
 			for _, child := range node.Children {
@@ -105,16 +125,81 @@ func Kotlin(root *ast.Node) KotlinAnalysis {
 			methods[id] = true
 			result.Symbols = append(result.Symbols, Symbol{ID: id, Name: node.Name, Start: node.TextRange.Start, End: node.TextRange.End, Position: node.TextOffset})
 		}
+		if node.Type == "PRIMARY_CONSTRUCTOR" {
+			constructor = true
+		}
+		name := ""
+		if node.Type == "PROPERTY" && node.QualifiedName != "" {
+			name = node.QualifiedName
+		}
+		if constructor && node.Type == "VALUE_PARAMETER" && kotlinConstructorProperty(node, units) {
+			name = kotlinQualifiedName(owner, node.Name)
+		}
+		if name != "" && node.TextRange != nil {
+			id := kotlinPropertyID(name)
+			properties[id] = true
+			propertyNodes[node] = id
+			propertyTypes[id] = qualify(kotlinVariableType(node))
+			result.Symbols = append(result.Symbols, Symbol{ID: id, Name: node.Name, Start: node.TextRange.Start, End: node.TextRange.End, Position: node.TextOffset, Field: true})
+		}
 		for _, child := range node.Children {
-			collect(child, owner)
+			collect(child, owner, constructor && (node.Type == "PRIMARY_CONSTRUCTOR" || node.Type == "VALUE_PARAMETER_LIST"))
 		}
 	}
-	collect(root, root.PackageName)
+	collect(root, root.PackageName, false)
 
+	var receiverType func(*ast.Node, string, map[string]string) string
+	receiverType = func(node *ast.Node, owner string, variables map[string]string) string {
+		if node == nil {
+			return ""
+		}
+		switch node.Type {
+		case "REFERENCE_EXPRESSION":
+			if local, ok := variables[node.Name]; ok {
+				return local
+			}
+			return propertyTypes[kotlinPropertyID(kotlinQualifiedName(owner, node.Name))]
+		case "THIS_EXPRESSION":
+			return owner
+		case "CALL_EXPRESSION":
+			return qualify(kotlinCallName(node))
+		case "DOT_QUALIFIED_EXPRESSION", "SAFE_ACCESS_EXPRESSION":
+			if len(node.Children) >= 2 {
+				last := node.Children[len(node.Children)-1]
+				if last != nil && last.Type == "REFERENCE_EXPRESSION" {
+					return propertyTypes[kotlinPropertyID(kotlinQualifiedName(receiverType(node.Children[0], owner, variables), last.Name))]
+				}
+			}
+		}
+		return ""
+	}
+	addPropertyAccess := func(owner, caller, name, fallback string, pos int) {
+		if name == "" {
+			return
+		}
+		if owner != "" && properties[kotlinPropertyID(kotlinQualifiedName(owner, name))] {
+			result.References = append(result.References, Reference{Caller: caller, Target: kotlinPropertyID(kotlinQualifiedName(owner, name)), Position: pos})
+			return
+		}
+		if owner == "" && fallback != "" && properties[kotlinPropertyID(fallback)] {
+			result.References = append(result.References, Reference{Caller: caller, Target: kotlinPropertyID(fallback), Position: pos})
+			return
+		}
+		result.PropertyAccesses = append(result.PropertyAccesses, KotlinPropertyAccess{Owner: owner, Caller: caller, Name: name, Fallback: fallback, Position: pos})
+	}
 	var visit func(*ast.Node, *ast.Node, string, string, map[string]string)
 	visit = func(node, parent *ast.Node, caller, owner string, variables map[string]string) {
 		if node == nil {
 			return
+		}
+		if id := propertyNodes[node]; id != "" {
+			caller = id
+			name := strings.TrimSuffix(id, "#property")
+			owner = strings.TrimSuffix(name, "."+node.Name)
+			if owner == root.PackageName {
+				owner = ""
+			}
+			variables = make(map[string]string)
 		}
 		if node.Type == "FUN" {
 			if node.QualifiedName == "" {
@@ -131,11 +216,24 @@ func Kotlin(root *ast.Node) KotlinAnalysis {
 			variables = maps.Clone(variables)
 		}
 		if caller != "" {
-			if node.Type == "VALUE_PARAMETER" || node.Type == "PROPERTY" {
+			if (node.Type == "VALUE_PARAMETER" || node.Type == "PROPERTY") && propertyNodes[node] == "" {
 				if name := kotlinVariableType(node); name != "" {
 					variables[node.Name] = qualify(name)
 				} else {
-					delete(variables, node.Name)
+					variables[node.Name] = ""
+				}
+			}
+			if (node.Type == "DOT_QUALIFIED_EXPRESSION" || node.Type == "SAFE_ACCESS_EXPRESSION") && len(node.Children) >= 2 {
+				last := node.Children[len(node.Children)-1]
+				if last != nil && last.Type == "REFERENCE_EXPRESSION" {
+					if typ := receiverType(node.Children[0], owner, variables); typ != "" {
+						addPropertyAccess(typ, caller, last.Name, "", last.TextOffset)
+					}
+				}
+			}
+			if node.Type == "REFERENCE_EXPRESSION" && kotlinPropertyIdentifier(node, parent) {
+				if _, local := variables[node.Name]; !local {
+					addPropertyAccess(owner, caller, node.Name, qualify(node.Name), node.TextOffset)
 				}
 			}
 			if node.Type == "CALL_EXPRESSION" {
@@ -185,6 +283,35 @@ func Kotlin(root *ast.Node) KotlinAnalysis {
 	attachSpringRoutes(root, result.Symbols)
 	result.HTTPCalls = springClientCalls(root, result.Symbols)
 	return result
+}
+
+func kotlinPropertyID(name string) string { return name + "#property" }
+
+func kotlinConstructorProperty(node *ast.Node, units []uint16) bool {
+	if node.TextRange == nil || node.TextRange.Start < 0 || node.TextOffset < node.TextRange.Start || node.TextOffset > len(units) {
+		return false
+	}
+	for _, token := range strings.Fields(string(utf16.Decode(units[node.TextRange.Start:node.TextOffset]))) {
+		if token == "val" || token == "var" {
+			return true
+		}
+	}
+	return false
+}
+
+func kotlinPropertyIdentifier(node, parent *ast.Node) bool {
+	if parent == nil || node.Name == "" || node.Name == "this" || node.Name == "super" {
+		return false
+	}
+	switch parent.Type {
+	case "USER_TYPE", "TYPE_REFERENCE", "THIS_EXPRESSION", "SUPER_EXPRESSION", "VALUE_ARGUMENT_NAME", "IMPORT_DIRECTIVE", "PACKAGE_DIRECTIVE":
+		return false
+	case "CALL_EXPRESSION":
+		return len(parent.Children) == 0 || parent.Children[0] != node
+	case "DOT_QUALIFIED_EXPRESSION", "SAFE_ACCESS_EXPRESSION":
+		return len(parent.Children) == 0 || parent.Children[len(parent.Children)-1] != node
+	}
+	return true
 }
 
 func kotlinQualifiedName(owner, name string) string {
@@ -310,6 +437,34 @@ func KotlinHierarchy(analyses map[string]KotlinAnalysis) []Reference {
 			}
 		}
 		return result
+	}
+	properties := make(map[string]bool)
+	for _, analysis := range analyses {
+		for _, symbol := range analysis.Symbols {
+			if symbol.Field {
+				properties[symbol.ID] = true
+			}
+		}
+	}
+	for _, analysis := range analyses {
+		for _, access := range analysis.PropertyAccesses {
+			var candidates []string
+			if access.Owner != "" {
+				candidates = append(candidates, kotlinPropertyID(kotlinQualifiedName(access.Owner, access.Name)))
+				for _, parent := range ancestors(classes[access.Owner]) {
+					candidates = append(candidates, kotlinPropertyID(kotlinQualifiedName(parent.ID, access.Name)))
+				}
+			}
+			if access.Fallback != "" {
+				candidates = append(candidates, kotlinPropertyID(access.Fallback))
+			}
+			for _, id := range candidates {
+				if properties[id] {
+					references = append(references, Reference{Caller: access.Caller, Target: id, Position: access.Position})
+					break
+				}
+			}
+		}
 	}
 	for _, class := range classes {
 		for _, signature := range class.Overrides {

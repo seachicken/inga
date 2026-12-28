@@ -13,6 +13,7 @@ type JavaAnalysis struct {
 	Calls            []JavaCall
 	MemberReferences []JavaMemberReference
 	DeclaredMethods  []string
+	FieldAccesses    []JavaFieldAccess
 }
 
 // Java extracts methods, fields and resolved references from the parser AST.
@@ -20,8 +21,8 @@ func Java(root *ast.Node) JavaAnalysis {
 	var result JavaAnalysis
 	var packageName string
 	imports := make(map[string]string)
-	var visit func(*ast.Node, *ast.Node, string, string, map[string][]string, map[string]string)
-	visit = func(node, parent *ast.Node, owner, caller string, methods map[string][]string, variables map[string]string) {
+	var visit func(*ast.Node, *ast.Node, string, string, map[string][]string, map[string]string, map[string]bool, map[string]bool)
+	visit = func(node, parent *ast.Node, owner, caller string, methods map[string][]string, variables map[string]string, fields, locals map[string]bool) {
 		if node == nil {
 			return
 		}
@@ -45,9 +46,12 @@ func Java(root *ast.Node) JavaAnalysis {
 			caller = ""
 			methods = make(map[string][]string)
 			variables = make(map[string]string)
+			fields = make(map[string]bool)
+			locals = nil
 			for _, child := range node.Children {
 				if child != nil && child.Type == "VARIABLE" {
 					variables[child.Name] = javaQualifiedType(child.QualifiedName, packageName, imports)
+					fields[child.Name] = true
 				}
 			}
 			class := JavaClass{ID: owner, Parent: javaSuperclass(node, packageName, imports)}
@@ -71,8 +75,16 @@ func Java(root *ast.Node) JavaAnalysis {
 		if node.Type == "METHOD" || node.Type == "BLOCK" || node.Type == "LAMBDA_EXPRESSION" {
 			variables = maps.Clone(variables)
 		}
+		if node.Type == "METHOD" {
+			locals = make(map[string]bool)
+		} else if node.Type == "BLOCK" || node.Type == "LAMBDA_EXPRESSION" {
+			locals = maps.Clone(locals)
+		}
 		if node.Type == "VARIABLE" && variables != nil {
 			variables[node.Name] = javaQualifiedType(node.QualifiedName, packageName, imports)
+			if locals != nil && !javaClass(parent) {
+				locals[node.Name] = true
+			}
 		}
 		if node.End >= node.Start {
 			if node.Type == "METHOD" && node.QualifiedName != "" {
@@ -80,13 +92,28 @@ func Java(root *ast.Node) JavaAnalysis {
 				result.Symbols = append(result.Symbols, javaSymbol(node, caller))
 			} else if node.Type == "VARIABLE" && javaClass(parent) && owner != "" {
 				caller = owner + "." + node.Name
-				result.Symbols = append(result.Symbols, javaSymbol(node, caller))
+				symbol := javaSymbol(node, caller)
+				symbol.Field = true
+				result.Symbols = append(result.Symbols, symbol)
 			}
 			if caller != "" {
 				target := javaCallTarget(node)
 				if target == "" && node.Type == "MEMBER_SELECT" &&
 					(parent == nil || parent.Type != "METHOD_INVOCATION" || javaCallTarget(parent) != node.QualifiedName) {
 					target = node.QualifiedName
+				}
+				selector := parent != nil && parent.Type == "METHOD_INVOCATION" && len(parent.Children) > 0 && parent.Children[0] == node
+				if node.Type == "IDENTIFIER" && !selector && !locals[node.Name] && javaFieldIdentifier(node, parent) {
+					if fields[node.Name] {
+						target = owner + "." + node.Name
+					} else if owner != "" {
+						result.FieldAccesses = append(result.FieldAccesses, JavaFieldAccess{Owner: owner, Caller: caller, Name: node.Name, Position: node.Position})
+					}
+				}
+				if node.Type == "MEMBER_SELECT" && !selector && node.Name != "" {
+					if receiver := javaReceiverType(node, owner, packageName, imports, variables); receiver != "" {
+						result.FieldAccesses = append(result.FieldAccesses, JavaFieldAccess{Owner: receiver, Caller: caller, Name: node.Name, Position: node.Position, Target: target})
+					}
 				}
 				var targets []string
 				if target != "" {
@@ -128,13 +155,28 @@ func Java(root *ast.Node) JavaAnalysis {
 		}
 
 		for _, child := range node.Children {
-			visit(child, node, owner, caller, methods, variables)
+			visit(child, node, owner, caller, methods, variables, fields, locals)
 		}
 	}
-	visit(root, nil, "", "", nil, nil)
+	visit(root, nil, "", "", nil, nil, nil, nil)
 	attachSpringRoutes(root, result.Symbols)
 	result.HTTPCalls = springClientCalls(root, result.Symbols)
 	return result
+}
+
+// Unqualified identifiers can be fields, but declaration types and method
+// selectors are not value references.
+func javaFieldIdentifier(node, parent *ast.Node) bool {
+	if parent == nil || node.Name == "" || node.Name == "this" || node.Name == "super" {
+		return false
+	}
+	switch parent.Type {
+	case "PARAMETERIZED_TYPE", "ANNOTATION", "IMPORT", "TYPE_PARAMETER":
+		return false
+	case "VARIABLE", "METHOD":
+		return node.Start >= parent.Position
+	}
+	return true
 }
 
 // The Java parser may emit short receiver types when project dependencies are absent.
@@ -294,6 +336,11 @@ type JavaMemberReference struct {
 	Position                    int
 }
 
+type JavaFieldAccess struct {
+	Owner, Caller, Name, Target string
+	Position                    int
+}
+
 func javaSuperclass(node *ast.Node, packageName string, imports map[string]string) string {
 	if node.Type != "CLASS" {
 		return ""
@@ -395,6 +442,14 @@ func JavaHierarchy(analyses map[string]JavaAnalysis) []Reference {
 			}
 		}
 	}
+	fields := make(map[string]bool)
+	for _, analysis := range analyses {
+		for _, symbol := range analysis.Symbols {
+			if symbol.Field {
+				fields[symbol.ID] = true
+			}
+		}
+	}
 	var references []Reference
 	for _, analysis := range analyses {
 		for _, reference := range analysis.MemberReferences {
@@ -407,6 +462,20 @@ func JavaHierarchy(analyses map[string]JavaAnalysis) []Reference {
 					if name == reference.Name {
 						references = append(references, Reference{Caller: reference.Caller, Target: method, Position: reference.Position})
 					}
+				}
+			}
+		}
+	}
+	for _, analysis := range analyses {
+		for _, access := range analysis.FieldAccesses {
+			if fields[access.Target] {
+				continue
+			}
+			for _, class := range ancestors(access.Owner) {
+				id := class.ID + "." + access.Name
+				if fields[id] {
+					references = append(references, Reference{Caller: access.Caller, Target: id, Position: access.Position})
+					break
 				}
 			}
 		}

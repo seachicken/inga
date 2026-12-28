@@ -264,11 +264,9 @@ func analyzeWithProgress(root, home string, input io.Reader, include, exclude []
 		if err != nil {
 			return nil, nil, err
 		}
-		rangeOffsets := position.UTF16Range
+		rangeOffsets := position.UTF16TrimmedRange
 		if language == source.Go {
-			rangeOffsets = position.ByteRange
-		} else if language == source.TypeScript {
-			rangeOffsets = position.UTF16TrimmedRange
+			rangeOffsets = position.ByteTrimmedRange
 		}
 		start, end, err := rangeOffsets(string(content), changed.Start, changed.End)
 		if err != nil {

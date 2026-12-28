@@ -69,6 +69,21 @@ func ByteRange(content string, start, end int) (int, int, error) {
 	return first, last, nil
 }
 
+// ByteTrimmedRange removes surrounding whitespace while keeping byte offsets.
+func ByteTrimmedRange(content string, start, end int) (int, int, error) {
+	first, last, err := ByteRange(content, start, end)
+	if err != nil {
+		return 0, 0, err
+	}
+	raw := content[first:last]
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return first, last, nil
+	}
+	left := first + len(raw) - len(strings.TrimLeftFunc(raw, unicode.IsSpace))
+	return left, left + len(trimmed), nil
+}
+
 // LineColumn converts a parser offset to one-based source coordinates.
 func LineColumn(content string, offset int, utf16Offsets bool) (int, int) {
 	line, column := 1, 1

@@ -64,7 +64,7 @@ func Handle() Item { return Item{Count: Default} }
 		t.Fatal(err)
 	}
 	result := Go(file, files, info)
-	if len(result.Symbols) != 4 {
+	if len(result.Symbols) != 5 {
 		t.Fatalf("unexpected symbols: %#v", result.Symbols)
 	}
 	edges := make(map[string]bool)
@@ -75,6 +75,7 @@ func Handle() Item { return Item{Count: Default} }
 		"example.com/sample.Default->example.com/sample.Limit",
 		"example.com/sample.Handle->example.com/sample.Item",
 		"example.com/sample.Handle->example.com/sample.Default",
+		"example.com/sample.Handle->example.com/sample.field:Item.UF0",
 	} {
 		if !edges[edge] {
 			t.Fatalf("missing edge: %s", edge)
@@ -181,5 +182,45 @@ func Test_GoPackagesResolvesInterfaceImplementations(t *testing.T) {
 	}
 	if targets["(example.com/sample/impl.Incomplete).Run"] {
 		t.Errorf("included incomplete implementation: %v", targets)
+	}
+}
+
+func Test_GoPackagesFieldReferences(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod":           "module example.com/sample\n\ngo 1.24\n",
+		"model/request.go": "package model\ntype Request struct { Topic string; BrokerID string }\ntype Other struct { BrokerID string }\n",
+		"consumer.go":      "package sample\nimport \"example.com/sample/model\"\nfunc Topic(r model.Request) string { return r.Topic }\nfunc Broker(r model.Request) string { return r.BrokerID }\nfunc Other(r model.Other) string { return r.BrokerID }\nfunc Make() model.Request { return model.Request{BrokerID: \"b\"} }\n",
+	}
+	for path, content := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, path), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	analyses, err := GoPackages(root, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fieldID string
+	for _, symbol := range analyses["model/request.go"].Symbols {
+		if symbol.Field && symbol.Name == "BrokerID" {
+			fieldID = symbol.ID
+			break
+		}
+	}
+	if fieldID == "" {
+		t.Fatal("missing BrokerID")
+	}
+	got := map[string]bool{}
+	for _, ref := range analyses["consumer.go"].References {
+		if ref.Target == fieldID {
+			got[ref.Caller] = true
+		}
+	}
+	if len(got) != 2 || !got["example.com/sample.Broker"] || !got["example.com/sample.Make"] {
+		t.Fatalf("unexpected field callers: %v", got)
 	}
 }

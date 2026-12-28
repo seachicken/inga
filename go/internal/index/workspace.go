@@ -108,7 +108,7 @@ func (w *Workspace) Update(path string, parse func(string) (json.RawMessage, err
 			w.javaAnalyses[path] = javaAnalysis
 			w.hierarchyDirty = true
 		} else {
-			kotlinAnalysis := analyzer.Kotlin(root)
+			kotlinAnalysis := analyzer.KotlinWithSource(root, string(content))
 			analysis = kotlinAnalysis.Analysis
 			w.kotlinAnalyses[path] = kotlinAnalysis
 			w.hierarchyDirty = true
@@ -159,7 +159,7 @@ func (w *Workspace) changedSymbols(path string, start, end int) []string {
 			}
 		}
 	}
-	return changed
+	return analyzer.PreferChangedFields(w.symbols[path], changed, start, end)
 }
 
 // ImpactedSymbol associates a reachable declaration with the symbol from which
