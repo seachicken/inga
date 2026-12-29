@@ -87,7 +87,7 @@ func (f *typeScriptFile) declarationPosition(item parser.TypeScriptNavigation) (
 	return parser.TypeScriptPosition{}, false
 }
 
-func (f *typeScriptFile) addDeclaration(item parser.TypeScriptNavigation, parent string, parentKind string) {
+func (f *typeScriptFile) addDeclaration(item parser.TypeScriptNavigation, parent string, parentKind string, local bool) {
 	kind := item.Kind
 	switch kind {
 	case "alias", "const", "let", "var", "local var", "function", "local function", "method", "getter", "setter", "constructor", "class", "interface", "type", "enum", "enum member", "module":
@@ -121,14 +121,18 @@ func (f *typeScriptFile) addDeclaration(item parser.TypeScriptNavigation, parent
 			f.declarations = append(f.declarations, declaration)
 			// A value initialized inside a declaration is part of its execution,
 			// even when no other statement reads the local binding.
-			if parent != "" && (kind == "const" || kind == "let" || kind == "var" || kind == "local var") {
+			if parent != "" && (kind == "const" || kind == "let" || kind == "var" || kind == "local var" || (kind == "property" && local && (parentKind == "const" || parentKind == "let" || parentKind == "var" || parentKind == "local var" || parentKind == "property"))) {
 				f.analysis.References = append(f.analysis.References, Reference{Caller: parent, Target: id, Position: pos})
 			}
 			parent, parentKind = id, kind
+			switch kind {
+			case "function", "local function", "method", "getter", "setter", "constructor":
+				local = true
+			}
 		}
 	}
 	for _, child := range item.ChildItems {
-		f.addDeclaration(child, parent, parentKind)
+		f.addDeclaration(child, parent, parentKind, local)
 	}
 }
 
@@ -239,7 +243,7 @@ func TypeScriptProject(root string, paths []string, changes []diff.Range, stderr
 			return nil, fmt.Errorf("index %s: %w", path, err)
 		}
 		for _, item := range tree.ChildItems {
-			file.addDeclaration(item, "", "")
+			file.addDeclaration(item, "", "", false)
 		}
 
 		sort.SliceStable(file.declarations, func(i, j int) bool {
