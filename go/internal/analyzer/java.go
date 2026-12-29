@@ -159,8 +159,7 @@ func Java(root *ast.Node) JavaAnalysis {
 		}
 	}
 	visit(root, nil, "", "", nil, nil, nil, nil)
-	attachSpringRoutes(root, result.Symbols)
-	result.HTTPCalls = springClientCalls(root, result.Symbols)
+	analyzeJVMHTTP(root, &result.Analysis)
 	return result
 }
 

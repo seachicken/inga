@@ -280,8 +280,7 @@ func KotlinWithSource(root *ast.Node, content string) KotlinAnalysis {
 		}
 	}
 	visit(root, nil, "", "", nil)
-	attachSpringRoutes(root, result.Symbols)
-	result.HTTPCalls = springClientCalls(root, result.Symbols)
+	analyzeJVMHTTP(root, &result.Analysis)
 	return result
 }
 

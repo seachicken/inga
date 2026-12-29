@@ -138,7 +138,7 @@ func (w *Workspace) changedSymbols(path string, start, end int) []string {
 		for path := range w.symbols {
 			paths = append(paths, path)
 		}
-		w.services = analyzer.SpringServices(w.root, paths)
+		w.services = analyzer.HTTPServices(w.root, paths)
 		references = append(references, analyzer.ResolveHTTPCalls(w.symbols, w.httpCalls, w.services, w.connections)...)
 		w.references.Replace("", references)
 		w.hierarchyDirty = false

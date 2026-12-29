@@ -74,7 +74,7 @@ func main() {
 			for _, file := range files {
 				paths = append(paths, file.Path)
 			}
-			return analyzer.SpringModulePaths(*root, paths), nil
+			return analyzer.HTTPModulePaths(*root, paths), nil
 		}
 
 		var currentResults [][]report.Entry
@@ -205,19 +205,21 @@ func analyzeWithProgress(root, home string, input io.Reader, include, exclude []
 			}
 		}
 	}
-	if len(typeScriptChanges) > 0 {
+	if len(typeScriptChanges) > 0 || hasJVM {
 		var paths []string
 		for _, file := range files {
 			if file.Language == source.TypeScript {
 				paths = append(paths, file.Path)
 			}
 		}
-		analyses, err := analyzer.TypeScriptProject(root, paths, typeScriptChanges, os.Stderr)
-		if err != nil {
-			return nil, nil, err
-		}
-		for path, analysis := range analyses {
-			workspace.ReplaceAnalysis(path, analysis)
+		if len(paths) > 0 {
+			analyses, err := analyzer.TypeScriptProject(root, paths, typeScriptChanges, os.Stderr)
+			if err != nil {
+				return nil, nil, err
+			}
+			for path, analysis := range analyses {
+				workspace.ReplaceAnalysis(path, analysis)
+			}
 		}
 	}
 	for _, language := range []source.Language{source.Java, source.Kotlin} {

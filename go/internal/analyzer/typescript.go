@@ -275,14 +275,15 @@ func TypeScriptProject(root string, paths []string, changes []diff.Range, stderr
 				break
 			}
 		}
-		if !needsJSX && !needsFields {
+		needsHTTP := typeScriptMayUseHTTP(file.content)
+		if !needsJSX && !needsFields && !needsHTTP {
 			return nil
 		}
 		if syntaxParser == nil {
 			var err error
 			syntaxParser, err = parser.StartTypeScriptParser(ctx, root, stderr)
 			if err != nil {
-				if !needsJSX {
+				if !needsJSX && !needsHTTP {
 					return nil
 				} // Plain TypeScript still works with tsserver alone.
 				return err
@@ -290,11 +291,16 @@ func TypeScriptProject(root string, paths []string, changes []diff.Range, stderr
 		}
 		ast, err := syntaxParser.Parse(filepath.Join(root, file.path))
 		if err != nil {
-			return fmt.Errorf("parse JSX in %s: %w", file.path, err)
+			return fmt.Errorf("parse TypeScript syntax in %s: %w", file.path, err)
 		}
 		previous := len(file.declarations)
 		if err := file.addSyntaxDeclarations(ast); err != nil {
 			return fmt.Errorf("index JSX in %s: %w", file.path, err)
+		}
+		if needsHTTP {
+			if err := file.addHTTPCalls(ast); err != nil {
+				return err
+			}
 		}
 		jsx := file.declarations[previous:]
 		sort.SliceStable(jsx, func(i, j int) bool { return jsx[i].Position < jsx[j].Position })
@@ -311,6 +317,16 @@ func TypeScriptProject(root string, paths []string, changes []diff.Range, stderr
 		if !seen[id] {
 			seen[id] = true
 			queue = append(queue, id)
+		}
+	}
+	for _, file := range files {
+		if typeScriptMayUseHTTP(file.content) {
+			if err := ensureSyntax(file); err != nil {
+				return nil, err
+			}
+			for _, call := range file.analysis.HTTPCalls {
+				enqueue(call.Caller)
+			}
 		}
 	}
 	for _, change := range changes {

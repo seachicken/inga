@@ -4,40 +4,11 @@ import (
 	"bufio"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
-
-// SpringService identifies a Spring Boot source module and its default HTTP listener.
-type SpringService struct {
-	Root        string
-	Name        string
-	Port        string
-	ContextPath string
-	Properties  map[string]string
-}
-
-// SpringServices reads the default configuration of each source module represented in paths.
-func SpringServices(root string, paths []string) map[string]SpringService {
-	services := make(map[string]SpringService)
-	modules := make(map[string]SpringService)
-	for _, path := range paths {
-		if ext := filepath.Ext(path); ext != ".java" && ext != ".kt" {
-			continue
-		}
-		module := springModule(root, path)
-		service, ok := modules[module]
-		if !ok {
-			service = readSpringService(root, module)
-			modules[module] = service
-		}
-		services[path] = service
-	}
-	return services
-}
 
 func springModule(root, path string) string {
 	dir := filepath.Dir(path)
@@ -114,22 +85,6 @@ func flattenSpringYAML(values map[string]string, prefix string, document map[str
 			values[name] = strconv.Itoa(value)
 		}
 	}
-}
-
-// SpringModulePaths provides workspace-relative module paths to configuration clients.
-func SpringModulePaths(root string, paths []string) []string {
-	seen := make(map[string]bool)
-	for _, path := range paths {
-		if ext := filepath.Ext(path); ext == ".java" || ext == ".kt" {
-			seen[springModule(root, path)] = true
-		}
-	}
-	result := make([]string, 0, len(seen))
-	for module := range seen {
-		result = append(result, module)
-	}
-	sort.Strings(result)
-	return result
 }
 
 // resolveSpringProperties substitutes statically available Spring placeholders.
