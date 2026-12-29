@@ -9,6 +9,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export INGA_TEST_PARSER_HOME="$root"
 export INGA_TEST_FIXTURES="$root/test/fixtures"
+# Both engines analyze the candidate source tree, including its Go module.
+export INGA_TEST_GO_PROJECT="$root/go"
 
 samples=10
 benchstat=$(go env GOPATH)/bin/benchstat
@@ -28,6 +30,8 @@ comparison="$output/benchmark-comparison.txt"
   printf 'ktparser-sha256: %s\n' "$(sha256sum libs/ktparser.jar | cut -d' ' -f1)"
   printf 'benchmark-sha256: %s\n' "$(sha256sum go/cmd/inga/benchmark_test.go | cut -d' ' -f1)"
   printf 'samples: %s\n' "$samples"
+  printf 'go-fixture-tree: %s\n' "$(git rev-parse HEAD:go)"
+  printf 'kotlin-fixture-tree: %s\n' "$(git rev-parse HEAD:test/fixtures/general/src/main/kotlin)"
   for fixture in react-typescript-todo nestjs-realworld-example-app-prisma spring-boot-realworld-example-app spring-tutorials; do
     printf '%s-fixture: %s\n' "$fixture" "$(git -C "test/fixtures/$fixture" rev-parse HEAD)"
   done

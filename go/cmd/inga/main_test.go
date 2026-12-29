@@ -36,7 +36,8 @@ func Test_ServiceConnectionReport(t *testing.T) {
 	}, References: []analyzer.Reference{{Caller: "controller", Target: "client"}}, HTTPCalls: []analyzer.HTTPCall{{Caller: "client", Host: "localhost", Port: "8080", Route: analyzer.HTTPRoute{Method: "GET", Path: "/"}}}})
 	impacts, connections := workspace.ImpactTrace(users, 0, 6)
 	ids := []string{"service", "endpoint", "client", "controller"}
-	entries, err := impactEntries(root, workspace.Locations(ids), impacts, connections, report.Position{Path: users, Line: 1, Offset: 1})
+	reporter := &impactReporter{root: root, contents: make(map[string]string)}
+	entries, err := reporter.entries(workspace.Locations(ids), impacts, connections, report.Position{Path: users, Line: 1, Offset: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

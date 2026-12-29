@@ -419,7 +419,11 @@ func KotlinHierarchy(analyses map[string]KotlinAnalysis) []Reference {
 		}
 	}
 	var references []Reference
+	ancestry := make(map[string][]KotlinClass)
 	ancestors := func(class KotlinClass) []KotlinClass {
+		if result, ok := ancestry[class.ID]; ok {
+			return result
+		}
 		seen := map[string]bool{class.ID: true}
 		queue := append([]string(nil), class.Parents...)
 		var result []KotlinClass
@@ -435,6 +439,7 @@ func KotlinHierarchy(analyses map[string]KotlinAnalysis) []Reference {
 				queue = append(queue, parent.Parents...)
 			}
 		}
+		ancestry[class.ID] = result
 		return result
 	}
 	properties := make(map[string]bool)

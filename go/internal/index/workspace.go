@@ -55,6 +55,33 @@ func (w *Workspace) Get(path string) (json.RawMessage, bool) {
 	return w.index.Get(path)
 }
 
+// RetainJVMFiles drops deleted or excluded files and prior diff-specific analyses.
+// Update checks content hashes for the remaining JVM files.
+func (w *Workspace) RetainJVMFiles(files []source.File) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	keep := make(map[string]bool, len(files))
+	for _, file := range files {
+		keep[file.Path] = true
+	}
+	for path := range w.symbols {
+		if !keep[path] {
+			w.remove(path)
+		}
+	}
+}
+
+func (w *Workspace) remove(path string) {
+	w.index.Remove(path)
+	w.references.Replace(path, nil)
+	delete(w.symbols, path)
+	delete(w.httpCalls, path)
+	delete(w.hashes, path)
+	delete(w.javaAnalyses, path)
+	delete(w.kotlinAnalyses, path)
+	w.hierarchyDirty = true
+}
+
 // Update parses a changed file and preserves its previous AST if parsing fails.
 // The parse callback receives an absolute source file path.
 func (w *Workspace) Update(path string, parse func(string) (json.RawMessage, error)) error {
@@ -72,14 +99,7 @@ func (w *Workspace) Update(path string, parse func(string) (json.RawMessage, err
 	}
 	content, err := os.ReadFile(absolute)
 	if os.IsNotExist(err) {
-		w.index.Remove(path)
-		w.references.Replace(path, nil)
-		delete(w.symbols, path)
-		delete(w.httpCalls, path)
-		delete(w.hashes, path)
-		delete(w.javaAnalyses, path)
-		delete(w.kotlinAnalyses, path)
-		w.hierarchyDirty = true
+		w.remove(path)
 		return nil
 	}
 	if err != nil {
@@ -176,10 +196,25 @@ func (w *Workspace) ImpactTrace(path string, start, end int) ([]ImpactedSymbol, 
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	changed := w.changedSymbols(path, start, end)
-	services := make(map[string]string)
-	for file, symbols := range w.symbols {
-		for _, symbol := range symbols {
-			services[symbol.ID] = w.services[file].Root
+	// A graph with at most one known service cannot cross a service boundary.
+	// Avoid building a workspace-wide symbol map for every changed range in
+	// this common case.
+	var services map[string]string
+	var serviceRoot string
+	for _, service := range w.services {
+		if service.Root == "" {
+			continue
+		}
+		if serviceRoot == "" {
+			serviceRoot = service.Root
+		} else if service.Root != serviceRoot {
+			services = make(map[string]string)
+			for file, symbols := range w.symbols {
+				for _, symbol := range symbols {
+					services[symbol.ID] = w.services[file].Root
+				}
+			}
+			break
 		}
 	}
 	var impacts []ImpactedSymbol
@@ -199,7 +234,7 @@ func (w *Workspace) ImpactTrace(path string, start, end int) ([]ImpactedSymbol, 
 				seenImpacts[current] = true
 				impacts = append(impacts, current)
 			}
-			for _, site := range w.references.Callers(current.ID) {
+			for _, site := range w.references.sortedCallers(current.ID) {
 				callerService, targetService := services[site.Caller], services[current.ID]
 				next := ImpactedSymbol{ID: site.Caller, Origin: current.Origin, OriginPath: current.OriginPath}
 				if callerService != "" && targetService != "" && callerService != targetService {

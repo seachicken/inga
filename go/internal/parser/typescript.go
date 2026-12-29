@@ -102,9 +102,21 @@ func (s *TypeScriptServer) Close() {
 	s.command.Wait()
 }
 
-func (s *TypeScriptServer) Open(file, root string) error {
-	_, err := s.client.send("open", map[string]string{"file": file, "projectRootPath": root})
-	return err
+// OpenFiles registers the workspace files together so tsserver can assign
+// their projects and perform project cleanup once for the batch.
+func (s *TypeScriptServer) OpenFiles(files []string, root string) error {
+	type openFile struct {
+		File            string `json:"file"`
+		ProjectRootPath string `json:"projectRootPath"`
+	}
+	openFiles := make([]openFile, 0, len(files))
+	for _, file := range files {
+		openFiles = append(openFiles, openFile{File: file, ProjectRootPath: root})
+	}
+	var result bool
+	return s.client.request("updateOpen", struct {
+		OpenFiles []openFile `json:"openFiles"`
+	}{OpenFiles: openFiles}, &result)
 }
 
 func (s *TypeScriptServer) Navigation(file string) (TypeScriptNavigation, error) {

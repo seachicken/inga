@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/seachicken/inga/go/internal/analyzer"
 	"github.com/seachicken/inga/go/internal/config"
@@ -41,6 +42,8 @@ func main() {
 		os.Exit(1)
 	}
 	if *mode == "server" {
+		session := newAnalysisSession(*root, *home)
+		defer session.close()
 		service := server.New(os.Stdin, os.Stdout)
 		previewPath := filepath.Join(*outputPath, ".inga.yml")
 		var lastPatch string
@@ -111,7 +114,7 @@ func main() {
 				}
 			}
 			return report.TrackAnalysisWithProgress(*outputPath, initial, func(update func([]report.Position)) error {
-				_, results, err := analyzeWithProgress(*root, *home, strings.NewReader(patch), includePatterns, excludePatterns, settings, update)
+				_, results, err := session.analyze(strings.NewReader(patch), includePatterns, excludePatterns, settings, update)
 				if err != nil {
 					return err
 				}
@@ -162,6 +165,54 @@ func analyze(root, home string, input io.Reader, include, exclude []string, sett
 }
 
 func analyzeWithProgress(root, home string, input io.Reader, include, exclude []string, settings config.Config, update func([]report.Position)) ([]string, [][]report.Entry, error) {
+	session := newAnalysisSession(root, home)
+	defer session.close()
+	return session.analyze(input, include, exclude, settings, update)
+}
+
+// The server processes diff notifications serially. CLI analyses own a single-use session.
+type analysisSession struct {
+	root, home string
+	workspace  *index.Workspace
+	parsers    map[source.Language]*parser.Process
+}
+
+func newAnalysisSession(root, home string) *analysisSession {
+	return &analysisSession{root: root, home: home, workspace: index.NewWorkspace(root), parsers: make(map[source.Language]*parser.Process)}
+}
+
+func (s *analysisSession) close() {
+	for language, process := range s.parsers {
+		process.Close()
+		delete(s.parsers, language)
+	}
+}
+
+func (s *analysisSession) parse(language source.Language, path string) (json.RawMessage, error) {
+	if process := s.parsers[language]; process != nil {
+		data, err := process.ParseFile(language, path, nil)
+		if err == nil {
+			return data, nil
+		}
+		// A long-lived child may have exited between notifications. Retry on a fresh process.
+		process.Close()
+		delete(s.parsers, language)
+	}
+	process, err := parser.StartLanguage(context.Background(), os.Stderr, s.home, language)
+	if err != nil {
+		return nil, err
+	}
+	data, err := process.ParseFile(language, path, nil)
+	if err != nil {
+		process.Close()
+		return nil, err
+	}
+	s.parsers[language] = process
+	return data, nil
+}
+
+func (s *analysisSession) analyze(input io.Reader, include, exclude []string, settings config.Config, update func([]report.Position)) ([]string, [][]report.Entry, error) {
+	root := s.root
 	ranges, err := diff.Parse(input)
 	if err != nil {
 		return nil, nil, err
@@ -171,7 +222,7 @@ func analyzeWithProgress(root, home string, input io.Reader, include, exclude []
 	if err != nil {
 		return nil, nil, err
 	}
-	workspace := index.NewWorkspace(root)
+	workspace := s.workspace
 	workspace.SetHTTPConnections(settings.Connections())
 	selected := make(map[string]source.Language, len(files))
 	includeGoTests := false
@@ -194,75 +245,64 @@ func analyzeWithProgress(root, home string, input io.Reader, include, exclude []
 			typeScriptChanges = append(typeScriptChanges, changed)
 		}
 	}
-	if hasGo {
-		analyses, err := analyzer.GoPackages(root, includeGoTests)
-		if err != nil {
-			return nil, nil, err
-		}
-		for path, analysis := range analyses {
-			if selected[path] == source.Go {
-				workspace.ReplaceAnalysis(path, analysis)
+	// Only JVM file analyses are independent of the current diff and package graph.
+	var jvmFiles []source.File
+	var paths []string
+	for _, file := range files {
+		switch file.Language {
+		case source.Java, source.Kotlin:
+			if hasJVM {
+				jvmFiles = append(jvmFiles, file)
 			}
-		}
-	}
-	if len(typeScriptChanges) > 0 || hasJVM {
-		var paths []string
-		for _, file := range files {
-			if file.Language == source.TypeScript {
+		case source.TypeScript:
+			if hasJVM || len(typeScriptChanges) > 0 {
 				paths = append(paths, file.Path)
 			}
 		}
-		if len(paths) > 0 {
-			analyses, err := analyzer.TypeScriptProject(root, paths, typeScriptChanges, os.Stderr)
-			if err != nil {
-				return nil, nil, err
-			}
-			for path, analysis := range analyses {
-				workspace.ReplaceAnalysis(path, analysis)
-			}
+	}
+	workspace.RetainJVMFiles(jvmFiles)
+	var goFiles, tsFiles map[string]analyzer.Analysis
+	var goErr, tsErr, jvmErr error
+	var tasks sync.WaitGroup
+	if hasGo {
+		tasks.Go(func() { goFiles, goErr = analyzer.GoPackages(root, includeGoTests) })
+	}
+	if len(paths) > 0 {
+		tasks.Go(func() { tsFiles, tsErr = analyzer.TypeScriptProject(root, paths, typeScriptChanges, os.Stderr) })
+	}
+	for _, file := range jvmFiles {
+		err := workspace.Update(file.Path, func(path string) (json.RawMessage, error) {
+			return s.parse(file.Language, path)
+		})
+		if err != nil {
+			jvmErr = fmt.Errorf("index %s: %w", file.Path, err)
+			break
 		}
 	}
-	for _, language := range []source.Language{source.Java, source.Kotlin} {
-		if !hasJVM {
-			continue
-		}
-		hasFiles := false
-		for _, file := range files {
-			if file.Language == language {
-				hasFiles = true
-				break
-			}
-		}
-		if !hasFiles {
-			continue
-		}
-		process, err := parser.StartLanguage(context.Background(), os.Stderr, home, language)
+	tasks.Wait()
+	for _, err := range []error{goErr, tsErr, jvmErr} {
 		if err != nil {
 			return nil, nil, err
 		}
-		defer process.Close()
-
-		for _, file := range files {
-			if file.Language != language {
-				continue
-			}
-			if err := workspace.Update(file.Path, func(path string) (json.RawMessage, error) {
-				return process.ParseFile(language, path, nil)
-			}); err != nil {
-				return nil, nil, fmt.Errorf("index %s: %w", file.Path, err)
-			}
+	}
+	for path, analysis := range goFiles {
+		if selected[path] == source.Go {
+			workspace.ReplaceAnalysis(path, analysis)
 		}
-
+	}
+	for path, analysis := range tsFiles {
+		workspace.ReplaceAnalysis(path, analysis)
 	}
 
 	affected := make(map[string]struct{})
+	reporter := &impactReporter{root: root, contents: make(map[string]string)}
 	var results [][]report.Entry
 	for _, changed := range ranges {
 		language := selected[changed.Path]
 		if (language != source.Java && language != source.Go && language != source.Kotlin && language != source.TypeScript) || !filepath.IsLocal(changed.Path) {
 			continue
 		}
-		content, err := os.ReadFile(filepath.Join(root, changed.Path))
+		content, err := reporter.source(changed.Path)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -270,14 +310,14 @@ func analyzeWithProgress(root, home string, input io.Reader, include, exclude []
 		if language == source.Go {
 			rangeOffsets = position.ByteTrimmedRange
 		}
-		start, end, err := rangeOffsets(string(content), changed.Start, changed.End)
+		start, end, err := rangeOffsets(content, changed.Start, changed.End)
 		if err != nil {
 			return nil, nil, err
 		}
 		if update != nil {
 			var targets []report.Position
 			for _, location := range workspace.ChangedLocations(changed.Path, start, end) {
-				line, column := position.LineColumn(string(content), location.Symbol.Position, language != source.Go)
+				line, column := position.LineColumn(content, location.Symbol.Position, language != source.Go)
 				targets = append(targets, report.Position{Path: location.Path, Name: location.Symbol.Name, Line: line, Offset: column})
 			}
 			update(targets)
@@ -289,7 +329,7 @@ func analyzeWithProgress(root, home string, input io.Reader, include, exclude []
 			ids = append(ids, impact.ID, impact.Origin)
 		}
 		origin := report.Position{Path: changed.Path, Line: changed.Start, Offset: 1}
-		entries, err := impactEntries(root, workspace.Locations(ids), impacts, connections, origin)
+		entries, err := reporter.entries(workspace.Locations(ids), impacts, connections, origin)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -307,20 +347,39 @@ func analyzeWithProgress(root, home string, input io.Reader, include, exclude []
 	return symbols, results, nil
 }
 
-// impactEntries maps the reverse graph to the report's existing service and
+// impactReporter caches source text for the duration of a single analysis.
+type impactReporter struct {
+	root     string
+	contents map[string]string
+}
+
+func (r *impactReporter) source(path string) (string, error) {
+	if content, ok := r.contents[path]; ok {
+		return content, nil
+	}
+	data, err := os.ReadFile(filepath.Join(r.root, path))
+	if err != nil {
+		return "", err
+	}
+	content := string(data)
+	r.contents[path] = content
+	return content, nil
+}
+
+// entries maps the reverse graph to the report's existing service and
 // connection records, keeping each service's origins local to its card.
-func impactEntries(root string, locations []index.LocatedSymbol, impacts []index.ImpactedSymbol, connections []index.ServiceConnection, changed report.Position) ([]report.Entry, error) {
+func (r *impactReporter) entries(locations []index.LocatedSymbol, impacts []index.ImpactedSymbol, connections []index.ServiceConnection, changed report.Position) ([]report.Entry, error) {
 	type declaration struct {
 		location index.LocatedSymbol
 		position report.Position
 	}
 	declarations := make(map[string][]declaration)
 	for _, location := range locations {
-		data, err := os.ReadFile(filepath.Join(root, location.Path))
+		data, err := r.source(location.Path)
 		if err != nil {
 			return nil, err
 		}
-		line, column := position.LineColumn(string(data), location.Symbol.Position, filepath.Ext(location.Path) != ".go")
+		line, column := position.LineColumn(data, location.Symbol.Position, filepath.Ext(location.Path) != ".go")
 		declarations[location.Symbol.ID] = append(declarations[location.Symbol.ID], declaration{location, report.Position{Path: location.Path, Name: location.Symbol.Name, Line: line, Offset: column}})
 	}
 	var entries []report.Entry
@@ -336,7 +395,7 @@ func impactEntries(root string, locations []index.LocatedSymbol, impacts []index
 		}
 		for _, target := range declarations[impact.ID] {
 			for _, origin := range origins {
-				entries = append(entries, report.Entry{Type: "entrypoint", Origin: origin, Entrypoint: target.position, Service: serviceName(root, target.location.ServiceRoot), HTTPRoutes: target.location.Symbol.HTTPRoutes})
+				entries = append(entries, report.Entry{Type: "entrypoint", Origin: origin, Entrypoint: target.position, Service: serviceName(r.root, target.location.ServiceRoot), HTTPRoutes: target.location.Symbol.HTTPRoutes})
 			}
 		}
 	}

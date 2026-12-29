@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // UTF16Range converts one-based inclusive source lines to UTF-16 offsets,
@@ -23,11 +24,19 @@ func UTF16Range(content string, start, end int) (int, int, error) {
 		}
 		if i+1 == end {
 			line = strings.TrimSuffix(line, "\r")
-			return first, offset + len(utf16.Encode([]rune(line))), nil
+			return first, offset + utf16Length(line), nil
 		}
-		offset += len(utf16.Encode([]rune(line))) + 1
+		offset += utf16Length(line) + 1
 	}
 	return 0, 0, fmt.Errorf("invalid line range")
+}
+
+func utf16Length(content string) int {
+	length := 0
+	for _, character := range content {
+		length += utf16.RuneLen(character)
+	}
+	return length
 }
 
 // UTF16TrimmedRange removes the surrounding whitespace of a changed line range
@@ -91,9 +100,9 @@ func LineColumn(content string, offset int, utf16Offsets bool) (int, int) {
 		if offset <= 0 {
 			break
 		}
-		width := len(string(character))
+		width := utf8.RuneLen(character)
 		if utf16Offsets {
-			width = len(utf16.Encode([]rune{character}))
+			width = utf16.RuneLen(character)
 		}
 		offset -= width
 		if character == '\n' {

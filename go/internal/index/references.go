@@ -1,6 +1,7 @@
 package index
 
 import (
+	"slices"
 	"sort"
 	"sync"
 
@@ -18,12 +19,14 @@ type References struct {
 	mu      sync.RWMutex
 	files   map[string][]analyzer.Reference
 	targets map[string]map[string][]CallSite
+	sorted  map[string][]CallSite
 }
 
 func NewReferences() *References {
 	return &References{
 		files:   make(map[string][]analyzer.Reference),
 		targets: make(map[string]map[string][]CallSite),
+		sorted:  make(map[string][]CallSite),
 	}
 }
 
@@ -33,6 +36,7 @@ func (r *References) Replace(path string, references []analyzer.Reference) {
 	defer r.mu.Unlock()
 
 	for _, previous := range r.files[path] {
+		delete(r.sorted, previous.Target)
 		byFile := r.targets[previous.Target]
 		delete(byFile, path)
 		if len(byFile) == 0 {
@@ -46,6 +50,7 @@ func (r *References) Replace(path string, references []analyzer.Reference) {
 	}
 	r.files[path] = append([]analyzer.Reference(nil), references...)
 	for _, reference := range references {
+		delete(r.sorted, reference.Target)
 		byFile := r.targets[reference.Target]
 		if byFile == nil {
 			byFile = make(map[string][]CallSite)
@@ -59,19 +64,33 @@ func (r *References) Replace(path string, references []analyzer.Reference) {
 
 // Callers returns direct callers of the given qualified symbol.
 func (r *References) Callers(target string) []CallSite {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	return slices.Clone(r.sortedCallers(target))
+}
+
+// sortedCallers returns a read-only snapshot for internal graph traversal.
+// Replace invalidates cached snapshots when their targets change.
+func (r *References) sortedCallers(target string) []CallSite {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if sites, ok := r.sorted[target]; ok {
+		return sites
+	}
 
 	var sites []CallSite
 	for _, fileSites := range r.targets[target] {
 		sites = append(sites, fileSites...)
 	}
-	sort.Slice(sites, func(i, j int) bool {
-		if sites[i].Path != sites[j].Path {
-			return sites[i].Path < sites[j].Path
-		}
-		return sites[i].Position < sites[j].Position
-	})
+	if len(sites) > 1 {
+		sort.Slice(sites, func(i, j int) bool {
+			if sites[i].Path != sites[j].Path {
+				return sites[i].Path < sites[j].Path
+			}
+			return sites[i].Position < sites[j].Position
+		})
+	}
+	if len(sites) != 0 {
+		r.sorted[target] = sites
+	}
 	return sites
 }
 

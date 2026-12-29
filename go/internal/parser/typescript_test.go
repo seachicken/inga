@@ -39,3 +39,29 @@ func Test_TypeScriptClientMatchesResponsesAndIgnoresEvents(t *testing.T) {
 		t.Fatalf("unexpected request: %s", lines[1])
 	}
 }
+
+func Test_TypeScriptOpenFilesBatchesProjectFiles(t *testing.T) {
+	var input, output bytes.Buffer
+	body := `{"type":"response","request_seq":1,"success":true,"body":true}`
+	fmt.Fprintf(&output, "Content-Length: %d\r\n\r\n%s\n", len(body)+1, body)
+	server := &TypeScriptServer{client: newTypeScriptClient(&input, &output)}
+	if err := server.OpenFiles([]string{"/workspace/a.ts", "/workspace/b.tsx"}, "/workspace"); err != nil {
+		t.Fatal(err)
+	}
+	var request struct {
+		Command   string `json:"command"`
+		Arguments struct {
+			OpenFiles []struct {
+				File            string `json:"file"`
+				ProjectRootPath string `json:"projectRootPath"`
+			} `json:"openFiles"`
+		} `json:"arguments"`
+	}
+	if err := json.Unmarshal(input.Bytes(), &request); err != nil {
+		t.Fatal(err)
+	}
+	files := request.Arguments.OpenFiles
+	if request.Command != "updateOpen" || len(files) != 2 || files[0].File != "/workspace/a.ts" || files[1].File != "/workspace/b.tsx" || files[0].ProjectRootPath != "/workspace" || files[1].ProjectRootPath != "/workspace" {
+		t.Fatalf("unexpected batched request: %s", input.String())
+	}
+}

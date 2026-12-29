@@ -32,15 +32,21 @@ func HTTPServices(root string, paths []string) map[string]HTTPService {
 	services := make(map[string]HTTPService)
 	for _, provider := range httpServiceProviders {
 		modules := make(map[string]HTTPService)
+		directories := make(map[string]HTTPService)
 		for _, path := range paths {
 			if !provider.supports(path) {
 				continue
 			}
-			module := provider.module(root, path)
-			service, ok := modules[module]
+			dir := filepath.Dir(path)
+			service, ok := directories[dir]
 			if !ok {
-				service = provider.read(root, module)
-				modules[module] = service
+				module := provider.module(root, path)
+				service, ok = modules[module]
+				if !ok {
+					service = provider.read(root, module)
+					modules[module] = service
+				}
+				directories[dir] = service
 			}
 			services[path] = service
 		}

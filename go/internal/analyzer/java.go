@@ -411,7 +411,11 @@ func JavaHierarchy(analyses map[string]JavaAnalysis) []Reference {
 	}
 	// Walk the full superclass/interface graph once per receiver, preserving
 	// ancestry order and guarding against incomplete or cyclic declarations.
+	ancestry := make(map[string][]JavaClass)
 	ancestors := func(owner string) []JavaClass {
+		if result, ok := ancestry[owner]; ok {
+			return result
+		}
 		seen := make(map[string]bool)
 		var result []JavaClass
 		queue := []string{owner}
@@ -427,6 +431,7 @@ func JavaHierarchy(analyses map[string]JavaAnalysis) []Reference {
 			queue = append(queue, class.Parent)
 			queue = append(queue, class.Interfaces...)
 		}
+		ancestry[owner] = result
 		return result
 	}
 	declared := make(map[string]bool)

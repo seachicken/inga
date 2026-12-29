@@ -225,19 +225,24 @@ func TypeScriptProject(root string, paths []string, changes []diff.Range, stderr
 		}
 	}()
 
+	absolutePaths := make([]string, len(paths))
+	for i, path := range paths {
+		absolutePaths[i] = filepath.Join(root, path)
+	}
+	if err := service.OpenFiles(absolutePaths, root); err != nil {
+		return nil, err
+	}
+
 	files := make(map[string]*typeScriptFile, len(paths))
 	lookup := make(map[string]typeScriptLocation)
 	callers := make(map[string][]string)
-	for _, path := range paths {
-		absolute := filepath.Join(root, path)
+	for i, path := range paths {
+		absolute := absolutePaths[i]
 		data, err := os.ReadFile(absolute)
 		if err != nil {
 			return nil, err
 		}
 		file := newTypeScriptFile(path, string(data))
-		if err := service.Open(absolute, root); err != nil {
-			return nil, err
-		}
 		tree, err := service.Navigation(absolute)
 		if err != nil {
 			return nil, fmt.Errorf("index %s: %w", path, err)

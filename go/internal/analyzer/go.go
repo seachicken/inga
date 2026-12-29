@@ -18,24 +18,35 @@ func Go(file *ast.File, files *token.FileSet, info *types.Info) Analysis {
 	var result Analysis
 
 	var encoder objectpath.Encoder
-	fieldIDs := make(map[*types.Var]string)
+	ids := make(map[types.Object]string)
 	idOf := func(object types.Object) string {
-		field, ok := object.(*types.Var)
-		if !ok || !field.IsField() {
-			return goSymbolID(object)
+		if object == nil {
+			return ""
 		}
-		field = field.Origin()
-		if id, ok := fieldIDs[field]; ok {
+		if field, ok := object.(*types.Var); ok && field.IsField() {
+			object = field.Origin()
+		}
+		if id, ok := ids[object]; ok {
 			return id
 		}
-		id := ""
-		if field.Pkg() != nil {
-			if path, err := encoder.For(field); err == nil {
-				id = field.Pkg().Path() + ".field:" + string(path)
+		var id string
+		if field, ok := object.(*types.Var); ok && field.IsField() {
+			if field.Pkg() != nil {
+				if path, err := encoder.For(field); err == nil {
+					id = field.Pkg().Path() + ".field:" + string(path)
+				}
 			}
+			ids[object] = id
+		} else if id = goSymbolID(object); id != "" {
+			ids[object] = id
 		}
-		fieldIDs[field] = id
 		return id
+	}
+	offset := func(pos token.Pos) int {
+		if sourceFile := files.File(pos); sourceFile != nil {
+			return sourceFile.Offset(pos)
+		}
+		return 0
 	}
 	addDeclaration := func(object types.Object, node ast.Node, field bool) {
 		id := idOf(object)
@@ -53,12 +64,12 @@ func Go(file *ast.File, files *token.FileSet, info *types.Info) Analysis {
 		}
 		result.Symbols = append(result.Symbols, Symbol{
 			ID: id, Name: object.Name(), Field: field,
-			Start: files.Position(start).Offset, End: files.Position(end).Offset,
-			Position: files.Position(object.Pos()).Offset,
+			Start: offset(start), End: offset(end),
+			Position: offset(object.Pos()),
 		})
 		addReference := func(target types.Object, position token.Pos) {
 			if targetID := idOf(target); targetID != "" && targetID != id {
-				result.References = append(result.References, Reference{Caller: id, Target: targetID, Position: files.Position(position).Offset})
+				result.References = append(result.References, Reference{Caller: id, Target: targetID, Position: offset(position)})
 			}
 		}
 		ast.Inspect(node, func(child ast.Node) bool {
@@ -225,14 +236,17 @@ func goInterfaceImplementations(packages []*packages.Package) map[string][]strin
 		}
 	}
 
+	if len(interfaces) == 0 {
+		return make(map[string][]string)
+	}
 	sets := make(map[string]map[string]bool)
-	for _, iface := range interfaces {
-		for _, named := range concrete {
-			pointer := types.NewPointer(named)
-			if !types.Implements(pointer, iface) {
+	for _, named := range concrete {
+		pointer := types.NewPointer(named)
+		methods := types.NewMethodSet(pointer)
+		for _, iface := range interfaces {
+			if methods.Len() < iface.NumMethods() || !types.Implements(pointer, iface) {
 				continue
 			}
-			methods := types.NewMethodSet(pointer)
 			for i := 0; i < iface.NumMethods(); i++ {
 				method := iface.Method(i)
 				selection := methods.Lookup(method.Pkg(), method.Name())

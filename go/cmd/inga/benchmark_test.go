@@ -33,12 +33,20 @@ func Benchmark_ProjectImpact(b *testing.B) {
 		fixtures = override
 	}
 
+	goProject := filepath.Join(repository, "go")
+	if override := os.Getenv("INGA_TEST_GO_PROJECT"); override != "" {
+		goProject = override
+	}
+
 	projects := []struct {
 		name, path       string
+		root             string
 		include, exclude []string
 	}{
 		{name: "React", path: "react-typescript-todo", include: []string{"src/**"}, exclude: []string{"**/*.test.*"}},
 		{name: "NestJS", path: "nestjs-realworld-example-app-prisma", include: []string{"src/**"}, exclude: []string{"**/*.test.*", "**/*.spec.*"}},
+		{name: "GoInga", root: goProject, include: []string{"cmd/**", "internal/**"}, exclude: []string{"**/*_test.go"}},
+		{name: "Kotlin", path: "general", include: []string{"src/main/kotlin/**"}},
 		{name: "SpringBoot", path: "spring-boot-realworld-example-app", include: []string{"src/main/java/**"}},
 		{name: "SpringTutorials", path: "spring-tutorials/spring-boot-modules", include: []string{
 			"spring-boot-annotations-2/src/main/java/**", "spring-boot-runtime/src/main/java/**",
@@ -47,7 +55,10 @@ func Benchmark_ProjectImpact(b *testing.B) {
 	}
 	for _, project := range projects {
 		b.Run(project.name, func(b *testing.B) {
-			root := filepath.Join(fixtures, filepath.FromSlash(project.path))
+			root := project.root
+			if root == "" {
+				root = filepath.Join(fixtures, filepath.FromSlash(project.path))
+			}
 			files, err := source.Discover(root, project.include, project.exclude)
 			if err != nil || len(files) == 0 {
 				b.Fatalf("discover %s (initialize fixture submodules): %v, %d source files", root, err, len(files))
@@ -96,7 +107,7 @@ func Benchmark_ProjectImpact(b *testing.B) {
 	}
 }
 
-func benchmarkChangedFiles(b *testing.B, root string, files []source.File) (string, int) {
+func benchmarkChangedFiles(b testing.TB, root string, files []source.File) (string, int) {
 	b.Helper()
 	var patch strings.Builder
 	var lines int

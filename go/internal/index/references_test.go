@@ -22,8 +22,13 @@ func Test_ReplaceReferences(t *testing.T) {
 		{Path: "A.java", Caller: "A.second", Position: 20},
 		{Path: "B.java", Caller: "B.first", Position: 30},
 	}
-	if got := index.Callers("Service.run"); !reflect.DeepEqual(got, want) {
+	got := index.Callers("Service.run")
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %#v; want %#v", got, want)
+	}
+	got[0].Caller = "modified"
+	if got := index.Callers("Service.run"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("caller mutated cached references: %#v", got)
 	}
 
 	index.Replace("A.java", []analyzer.Reference{{Caller: "A.first", Target: "Service.stop", Position: 10}})
