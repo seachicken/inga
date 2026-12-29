@@ -28,7 +28,7 @@ comparison="$output/benchmark-comparison.txt"
   printf 'java-version: %s\n' "$(java -version 2>&1 | awk '/version / && !found {print; found=1}')"
   printf 'javaparser-sha256: %s\n' "$(sha256sum libs/javaparser-21.jar | cut -d' ' -f1)"
   printf 'ktparser-sha256: %s\n' "$(sha256sum libs/ktparser.jar | cut -d' ' -f1)"
-  printf 'benchmark-sha256: %s\n' "$(sha256sum go/cmd/inga/benchmark_test.go | cut -d' ' -f1)"
+  printf 'benchmark-sha256: %s\n' "$(git grep -l -E '^func Benchmark' -- go/cmd/inga/'*_test.go' | sort | xargs sha256sum | sha256sum | cut -d' ' -f1)"
   printf 'samples: %s\n' "$samples"
   printf 'go-fixture-tree: %s\n' "$(git rev-parse HEAD:go)"
   printf 'kotlin-fixture-tree: %s\n' "$(git rev-parse HEAD:test/fixtures/general/src/main/kotlin)"
@@ -43,24 +43,28 @@ measure() {
   {
     printf 'release: %s\nengine-commit: %s\nenvironment-id: %s\n' "$tag" "$commit" "$environment_id"
     cat "$work/environment.txt"
-    printf 'command: go test -tags=e2e -run ^$ -bench ^Benchmark_ProjectImpact$ -benchtime=1x -count=%s -timeout=45m ./cmd/inga\n' "$samples"
+    printf 'command: go test -tags=e2e -run ^$ -bench . -benchtime=1x -count=%s -timeout=45m ./cmd/inga\n' "$samples"
   } > "$destination"
   (
     cd "$source_dir/go"
-    go test -tags=e2e -run '^$' -bench '^Benchmark_ProjectImpact$' -benchtime=1x -count="$samples" -timeout=45m ./cmd/inga
+    go test -tags=e2e -run '^$' -bench '.' -benchtime=1x -count="$samples" -timeout=45m ./cmd/inga
   ) | tee -a "$destination"
 }
 
 previous_tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' | awk -v current="$GITHUB_REF_NAME" '$0 != current && !found {print; found=1}')
 measure "$root" "$GITHUB_REF_NAME" "$(git rev-parse HEAD)" "$current"
 
-# Use the archived engine but the candidate's harness, fixtures, and parser tools.
+# Use the archived engine with the current harness for benchmark files it already has.
 measure_previous() {
-  local previous_commit
+  local previous_commit harness
   previous_commit=$(git rev-parse "$previous_tag^{commit}") || return 1
   mkdir -p "$work/previous" || return 1
   git archive "$previous_commit" go | tar -x -C "$work/previous" || return 1
-  cp go/cmd/inga/benchmark_test.go "$work/previous/go/cmd/inga/" || return 1
+  while IFS= read -r harness; do
+    if [[ -f "$work/previous/$harness" ]]; then
+      cp "$harness" "$work/previous/$harness" || return 1
+    fi
+  done < <(git grep -l -E '^func Benchmark' -- go/cmd/inga/'*_test.go')
   measure "$work/previous" "$previous_tag" "$previous_commit" "$work/previous.txt" || return 1
   mv "$work/previous.txt" "$baseline"
 }
@@ -84,7 +88,7 @@ def timings(path):
     if not Path(path).is_file():
         return samples
     for line in Path(path).read_text().splitlines():
-        if line.startswith("Benchmark_ProjectImpact/"):
+        if line.startswith("Benchmark") and len(line.split()) > 2 and "ns/op" in line.split():
             fields = line.split()
             samples[fields[0].removeprefix("Benchmark")].append(float(fields[2]) / 1e9)
     return samples
@@ -95,20 +99,32 @@ comparisons = {}
 if Path(sys.argv[3]).is_file():
     with open(sys.argv[3], newline="") as stream:
         comparisons = {row[0]: row for row in csv.reader(stream)
-                       if len(row) == 7 and row[0].startswith("_ProjectImpact/")}
+                       if len(row) == 7 and row[0] in current}
 print(f"{len(current)} workloads, {sum(map(len, current.values()))} candidate measurements. Times are medians in seconds.\n")
 print("| Workload | Samples | Previous (s) | Current (s) | Change | benchstat |")
 print("| --- | ---: | ---: | ---: | ---: | --- |")
 for name, values in current.items():
-    label = name.removeprefix("_ProjectImpact/").rsplit("-", 1)[0]
+    label = name.removeprefix("_").rsplit("-", 1)[0]
     candidate = median(values)
     row = comparisons.get(name)
     if name in previous and row and row[1] and row[3] and row[5]:
         baseline = median(previous[name])
         delta = (candidate / baseline - 1) * 100
-        print(f"| {label} | {len(values)} | {baseline:.3f} | {candidate:.3f} | {delta:+.1f}% | {row[5]} ({row[6]}) |")
+        print(f"| {label} | {len(values)} | {baseline:.6f} | {candidate:.6f} | {delta:+.1f}% | {row[5]} ({row[6]}) |")
     else:
-        print(f"| {label} | {len(values)} | — | {candidate:.3f} | — | — |")
+        print(f"| {label} | {len(values)} | — | {candidate:.6f} | — | — |")
+
+pairs = [(name, name.replace("/Fresh-", "/Reused-"))
+         for name in current if "/Fresh-" in name]
+pairs = [(fresh, reused) for fresh, reused in pairs if reused in current]
+if pairs:
+    print("\n### Session reuse speedup\n")
+    print("| Workload | Fresh (s) | Reused (s) | Speedup |")
+    print("| --- | ---: | ---: | ---: |")
+    for fresh, reused in pairs:
+        a, b = median(current[fresh]), median(current[reused])
+        label = fresh.removeprefix("_").rsplit("/Fresh-", 1)[0]
+        print(f"| {label} | {a:.6f} | {b:.6f} | {a / b:.1f}x |")
 PY
   } >> "$GITHUB_STEP_SUMMARY"
 }
@@ -145,19 +161,31 @@ import sys
 # Hosted runner timings are noisy. Only flag statistically detected regressions
 # of at least 20% in an individual end-to-end elapsed-time workload.
 with open(sys.argv[1], newline="") as stream:
-    rows = [row for row in csv.reader(stream) if len(row) == 7 and row[0].startswith("_ProjectImpact/")]
+    rows = {row[0]: row for row in csv.reader(stream) if len(row) == 7}
 def samples_in(path):
     with open(path) as stream:
         return Counter(line.split()[0].removeprefix("Benchmark") for line in stream
-                       if line.startswith("Benchmark_ProjectImpact/"))
+                       if line.startswith("Benchmark") and len(line.split()) > 2 and "ns/op" in line.split())
 
 before, after = samples_in(sys.argv[2]), samples_in(sys.argv[3])
 expected_samples = int(sys.argv[4])
-if (not before or before != after or min(before.values()) != expected_samples
-        or max(before.values()) != expected_samples or {row[0] for row in rows} != before.keys()
-        or any(not row[1] or not row[3] or not row[5] for row in rows)):
-    print("\nIncomplete or incomparable elapsed-time results; review the benchmark metadata.")
+shared = before.keys() & after.keys()
+if not after or any(count != expected_samples for count in after.values()):
+    print("\nIncomplete current elapsed-time results; review the benchmark metadata.")
     sys.exit(2)
+if not shared:
+    print("\nNo comparable elapsed-time workloads; current results establish a baseline.")
+    sys.exit(2)
+if any(before[name] != expected_samples or name not in rows
+       or not all(rows[name][i] for i in (1, 3, 5)) for name in shared):
+    print("\nIncomplete shared elapsed-time results; review the benchmark metadata.")
+    sys.exit(2)
+new = after.keys() - before.keys()
+if new:
+    print("\nNew benchmark workloads (baseline only):")
+    for name in sorted(new):
+        print(name)
+rows = [rows[name] for name in sorted(shared)]
 regressions = [row for row in rows if row[5].endswith("%") and float(row[5][:-1]) >= 20]
 if regressions:
     print("\nPotential material elapsed-time regressions (>=20% and statistically significant):")
