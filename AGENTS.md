@@ -22,6 +22,5 @@
 
 ## Performance work
 
-- Run benchmarks for performance work and before Go engine releases. Use `go test -tags=e2e -run '^$' -bench '^Benchmark_ProjectImpact$' -benchtime=1x -count=10 -timeout=45m ./cmd/inga` from `go/`, with the E2E fixtures and parsers. Use focused cases for exploration, preserve analysis correctness, and compare repeated measurements with `benchstat`.
-- Before pushing a release tag, compare the candidate with the previous release on matching fixtures and environment, remeasure the previous tag if necessary, and investigate reproducible material regressions. If no compatible baseline exists, identify the release as a new baseline.
-- Attach raw results (`benchmarks.txt`, with commit and environment metadata) and the `benchstat` comparison and conclusion (`benchmark-comparison.txt`, if available) to the GitHub Release. Keep intermediate results temporary.
+- Run focused project benchmarks for performance work (`go/cmd/inga/benchmark_test.go`), preserve analysis correctness, and use `benchstat` for repeated comparisons.
+- Release CI runs the full benchmark suite, compares the candidate with the previous published engine release, and attaches raw measurements and the comparison to GitHub Releases. Check the benchmark job and investigate material regressions before completing a release.

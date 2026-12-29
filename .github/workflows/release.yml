@@ -14,8 +14,49 @@ jobs:
   e2e:
     uses: ./.github/workflows/e2e.yml
 
+  benchmark:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Check out benchmark fixtures
+        run: |
+          git -c url.https://github.com/.insteadOf=git@github.com: \
+            submodule update --init --depth 1 -- test/fixtures/react-typescript-todo test/fixtures/nestjs-realworld-example-app-prisma test/fixtures/spring-boot-realworld-example-app test/fixtures/spring-tutorials
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install parsers and benchstat
+        run: |
+          bash .github/workflows/scripts/download-jvm-helpers.sh 21
+          npm install --global --no-audit --no-fund typescript@4.9.5 @seachicken/tsparser@0.1.1
+          go install golang.org/x/perf/cmd/benchstat@v0.0.0-20261209194708-331cfee220ce
+      - name: Compare release benchmarks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/workflows/scripts/release-benchmarks.sh "$RUNNER_TEMP/release-benchmarks"
+      - name: Save benchmark results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-benchmarks
+          path: ${{ runner.temp }}/release-benchmarks/*.txt
+          if-no-files-found: warn
+          overwrite: true
+
   release:
-    needs: [test, e2e]
+    needs: [test, e2e, benchmark]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -30,9 +71,18 @@ jobs:
           cache-dependency-path: go/go.sum
       - name: Download JVM helpers
         run: bash .github/workflows/scripts/download-jvm-helpers.sh
+      - name: Download benchmark results
+        uses: actions/download-artifact@v8
+        with:
+          name: release-benchmarks
+          path: ${{ runner.temp }}/release-benchmarks
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: '~> v2'
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Attach benchmark results to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/release-benchmarks/"*.txt

@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(pwd)
+output=${1:?benchmark output directory required}
+mkdir -p "$output"
+output=$(cd "$output" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export INGA_TEST_PARSER_HOME="$root"
+export INGA_TEST_FIXTURES="$root/test/fixtures"
+
+samples=10
+benchstat=$(go env GOPATH)/bin/benchstat
+current="$output/benchmarks.txt"
+baseline="$output/benchmark-baseline.txt"
+comparison="$output/benchmark-comparison.txt"
+
+# The fingerprint prevents comparisons across incompatible tools or workloads.
+{
+  printf 'testbed: %s\n' "$(uname -smr); $(lscpu | awk -F: '/^Model name:/{gsub(/^ +/, "", $2); print $2}'); $(nproc) CPUs"
+  printf 'go-version: %s\n' "$(go version)"
+  printf 'node-version: %s\n' "$(node --version)"
+  printf 'typescript-version: %s\n' "$(tsc --version)"
+  printf 'tsparser-version: %s\n' "$(npm list -g @seachicken/tsparser --depth=0 --json | jq -r '.dependencies["@seachicken/tsparser"].version')"
+  printf 'java-version: %s\n' "$(java -version 2>&1 | awk '/version / && !found {print; found=1}')"
+  printf 'javaparser-sha256: %s\n' "$(sha256sum libs/javaparser-21.jar | cut -d' ' -f1)"
+  printf 'ktparser-sha256: %s\n' "$(sha256sum libs/ktparser.jar | cut -d' ' -f1)"
+  printf 'benchmark-sha256: %s\n' "$(sha256sum go/cmd/inga/benchmark_test.go | cut -d' ' -f1)"
+  printf 'samples: %s\n' "$samples"
+  for fixture in react-typescript-todo nestjs-realworld-example-app-prisma spring-boot-realworld-example-app spring-tutorials; do
+    printf '%s-fixture: %s\n' "$fixture" "$(git -C "test/fixtures/$fixture" rev-parse HEAD)"
+  done
+} > "$work/environment.txt"
+environment_id=$(sha256sum "$work/environment.txt" | cut -d' ' -f1)
+
+measure() {
+  local source_dir=$1 tag=$2 commit=$3 destination=$4
+  {
+    printf 'release: %s\nengine-commit: %s\nenvironment-id: %s\n' "$tag" "$commit" "$environment_id"
+    cat "$work/environment.txt"
+    printf 'command: go test -tags=e2e -run ^$ -bench ^Benchmark_ProjectImpact$ -benchtime=1x -count=%s -timeout=45m ./cmd/inga\n' "$samples"
+  } > "$destination"
+  (
+    cd "$source_dir/go"
+    go test -tags=e2e -run '^$' -bench '^Benchmark_ProjectImpact$' -benchtime=1x -count="$samples" -timeout=45m ./cmd/inga
+  ) | tee -a "$destination"
+}
+
+previous_tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' | awk -v current="$GITHUB_REF_NAME" '$0 != current && !found {print; found=1}')
+measure "$root" "$GITHUB_REF_NAME" "$(git rev-parse HEAD)" "$current"
+
+# Use the archived engine but the candidate's harness, fixtures, and parser tools.
+measure_previous() {
+  local previous_commit
+  previous_commit=$(git rev-parse "$previous_tag^{commit}") || return 1
+  mkdir -p "$work/previous" || return 1
+  git archive "$previous_commit" go | tar -x -C "$work/previous" || return 1
+  cp go/cmd/inga/benchmark_test.go "$work/previous/go/cmd/inga/" || return 1
+  measure "$work/previous" "$previous_tag" "$previous_commit" "$work/previous.txt" || return 1
+  mv "$work/previous.txt" "$baseline"
+}
+
+if [[ -z "$previous_tag" ]]; then
+  printf 'New baseline for %s: no previous published stable engine release.\n' "$GITHUB_REF_NAME" > "$comparison"
+  cat "$comparison" >> "$GITHUB_STEP_SUMMARY"
+  exit 0
+fi
+
+reused_baseline=false
+if gh release download "$previous_tag" --repo "$GITHUB_REPOSITORY" --pattern benchmarks.txt --output "$work/downloaded.txt" &&
+   grep -Fxq "environment-id: $environment_id" "$work/downloaded.txt"; then
+  cp "$work/downloaded.txt" "$baseline"
+  reused_baseline=true
+else
+  echo "No compatible benchmark asset for $previous_tag; measuring it on this runner."
+  if ! measure_previous; then
+    printf 'New baseline for %s: could not measure previous release %s with the current harness.\n' "$GITHUB_REF_NAME" "$previous_tag" > "$comparison"
+    cat "$comparison" >> "$GITHUB_STEP_SUMMARY"
+    exit 0
+  fi
+fi
+
+compare() {
+  local ignore=release,engine-commit,command
+  "$benchstat" -ignore "$ignore" "$baseline" "$current" > "$comparison" || return 2
+  "$benchstat" -ignore "$ignore" -filter '.unit:sec/op' -format csv "$baseline" "$current" > "$work/elapsed.csv" || return 2
+  python3 - "$work/elapsed.csv" "$baseline" "$current" "$samples" >> "$comparison" <<'PY'
+from collections import Counter
+import csv
+import sys
+
+# Hosted runner timings are noisy. Only flag statistically detected regressions
+# of at least 20% in an individual end-to-end elapsed-time workload.
+with open(sys.argv[1], newline="") as stream:
+    rows = [row for row in csv.reader(stream) if len(row) == 7 and row[0].startswith("_ProjectImpact/")]
+def samples_in(path):
+    with open(path) as stream:
+        return Counter(line.split()[0].removeprefix("Benchmark") for line in stream
+                       if line.startswith("Benchmark_ProjectImpact/"))
+
+before, after = samples_in(sys.argv[2]), samples_in(sys.argv[3])
+expected_samples = int(sys.argv[4])
+if (not before or before != after or min(before.values()) != expected_samples
+        or max(before.values()) != expected_samples or {row[0] for row in rows} != before.keys()
+        or any(not row[1] or not row[3] or not row[5] for row in rows)):
+    print("\nIncomplete or incomparable elapsed-time results; review the benchmark metadata.")
+    sys.exit(2)
+regressions = [row for row in rows if row[5].endswith("%") and float(row[5][:-1]) >= 20]
+if regressions:
+    print("\nPotential material elapsed-time regressions (>=20% and statistically significant):")
+    for row in regressions:
+        print(f"{row[0]}: {row[5]} ({row[6]})")
+    sys.exit(1)
+print("\nNo statistically significant elapsed-time regression of 20% or more was detected.")
+PY
+}
+
+status=0
+compare || status=$?
+if [[ $status != 0 && $reused_baseline == true ]]; then
+  echo "Rechecking potential regression against $previous_tag on the current runner."
+  if measure_previous; then
+    status=0
+    compare || status=$?
+  fi
+fi
+printf '\nCompared %s against %s.\n' "$GITHUB_REF_NAME" "$previous_tag" >> "$comparison"
+{
+  echo '## Benchmark comparison'
+  echo '```text'
+  cat "$comparison"
+  echo '```'
+} >> "$GITHUB_STEP_SUMMARY"
+exit "$status"
