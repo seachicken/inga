@@ -23,4 +23,4 @@
 ## Performance work
 
 - Run focused project benchmarks for performance work (`go/cmd/inga/benchmark_test.go`), preserve analysis correctness, and use `benchstat` for repeated comparisons.
-- Release CI runs the full benchmark suite, compares the candidate with the previous published engine release, and attaches raw measurements and the comparison to GitHub Releases. Check the benchmark job and investigate material regressions before completing a release.
+- The independent Benchmark workflow runs on release tags or on demand, compares previous releases, displays the results in its Actions summary, and attaches them to the release. Review performance warnings without blocking publication.

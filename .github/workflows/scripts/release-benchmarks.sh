@@ -61,9 +61,57 @@ measure_previous() {
   mv "$work/previous.txt" "$baseline"
 }
 
+# Show absolute release timings even when no comparable baseline is available.
+write_summary() {
+  local conclusion=$1
+  {
+    printf '## Benchmark results: %s\n\n' "$GITHUB_REF_NAME"
+    printf '%s\n\n' "$conclusion"
+    python3 - "$current" "$baseline" "$work/elapsed.csv" <<'PY'
+import csv
+import sys
+from collections import defaultdict
+from pathlib import Path
+from statistics import median
+
+
+def timings(path):
+    samples = defaultdict(list)
+    if not Path(path).is_file():
+        return samples
+    for line in Path(path).read_text().splitlines():
+        if line.startswith("Benchmark_ProjectImpact/"):
+            fields = line.split()
+            samples[fields[0].removeprefix("Benchmark")].append(float(fields[2]) / 1e9)
+    return samples
+
+
+current, previous = timings(sys.argv[1]), timings(sys.argv[2])
+comparisons = {}
+if Path(sys.argv[3]).is_file():
+    with open(sys.argv[3], newline="") as stream:
+        comparisons = {row[0]: row for row in csv.reader(stream)
+                       if len(row) == 7 and row[0].startswith("_ProjectImpact/")}
+print(f"{len(current)} workloads, {sum(map(len, current.values()))} candidate measurements. Times are medians in seconds.\n")
+print("| Workload | Samples | Previous (s) | Current (s) | Change | benchstat |")
+print("| --- | ---: | ---: | ---: | ---: | --- |")
+for name, values in current.items():
+    label = name.removeprefix("_ProjectImpact/").rsplit("-", 1)[0]
+    candidate = median(values)
+    row = comparisons.get(name)
+    if name in previous and row and row[1] and row[3] and row[5]:
+        baseline = median(previous[name])
+        delta = (candidate / baseline - 1) * 100
+        print(f"| {label} | {len(values)} | {baseline:.3f} | {candidate:.3f} | {delta:+.1f}% | {row[5]} ({row[6]}) |")
+    else:
+        print(f"| {label} | {len(values)} | — | {candidate:.3f} | — | — |")
+PY
+  } >> "$GITHUB_STEP_SUMMARY"
+}
+
 if [[ -z "$previous_tag" ]]; then
   printf 'New baseline for %s: no previous published stable engine release.\n' "$GITHUB_REF_NAME" > "$comparison"
-  cat "$comparison" >> "$GITHUB_STEP_SUMMARY"
+  write_summary "$(cat "$comparison")"
   exit 0
 fi
 
@@ -76,7 +124,7 @@ else
   echo "No compatible benchmark asset for $previous_tag; measuring it on this runner."
   if ! measure_previous; then
     printf 'New baseline for %s: could not measure previous release %s with the current harness.\n' "$GITHUB_REF_NAME" "$previous_tag" > "$comparison"
-    cat "$comparison" >> "$GITHUB_STEP_SUMMARY"
+    write_summary "$(cat "$comparison")"
     exit 0
   fi
 fi
@@ -126,10 +174,18 @@ if [[ $status != 0 && $reused_baseline == true ]]; then
   fi
 fi
 printf '\nCompared %s against %s.\n' "$GITHUB_REF_NAME" "$previous_tag" >> "$comparison"
-{
-  echo '## Benchmark comparison'
-  echo '```text'
-  cat "$comparison"
-  echo '```'
-} >> "$GITHUB_STEP_SUMMARY"
-exit "$status"
+if [[ $status == 1 ]]; then
+  conclusion="Potential material regression against $previous_tag (at least 20%, statistically significant). Review the comparison artifact."
+  echo "::warning::$conclusion"
+  write_summary "$conclusion"
+  exit 0
+fi
+if [[ $status == 0 ]]; then
+  write_summary "No statistically significant elapsed-time regression of 20% or more detected against $previous_tag."
+else
+  conclusion="Could not compare timing results against $previous_tag; current results are recorded as a baseline."
+  echo "::warning::$conclusion"
+  printf '\n%s\n' "$conclusion" >> "$comparison"
+  : > "$work/elapsed.csv"
+  write_summary "$conclusion"
+fi

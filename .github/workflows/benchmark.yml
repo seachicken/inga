@@ -1,0 +1,85 @@
+name: Benchmark
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Check out benchmark fixtures
+        run: |
+          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install parsers and benchstat
+        run: |
+          bash .github/workflows/scripts/download-jvm-helpers.sh 21
+          npm install --global --no-audit --no-fund typescript@4.9.5 @seachicken/tsparser@0.1.1
+          go install golang.org/x/perf/cmd/benchstat@v0.0.0-20261209194708-331cfee220ce
+      - name: Compare release benchmarks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/workflows/scripts/release-benchmarks.sh "$RUNNER_TEMP/release-benchmarks"
+      - name: Save benchmark results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-benchmarks
+          path: ${{ runner.temp }}/release-benchmarks/*.txt
+          if-no-files-found: warn
+          overwrite: true
+
+  record:
+    needs: benchmark
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-benchmarks
+          path: ${{ runner.temp }}/release-benchmarks
+      - name: Attach benchmark results to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in {1..40}; do
+            if [[ "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" == false ]]; then
+              break
+            fi
+            if [[ $attempt == 40 ]]; then
+              echo "::error::Release $GITHUB_REF_NAME was not published; benchmark results are available in the workflow artifact."
+              exit 1
+            fi
+            sleep 20
+          done
+          existing=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          for result in "$RUNNER_TEMP/release-benchmarks/"*.txt; do
+            if grep -Fxq "${result##*/}" <<< "$existing"; then
+              echo "Keeping existing release asset ${result##*/}."
+            else
+              gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "$result"
+            fi
+          done
