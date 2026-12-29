@@ -11,7 +11,7 @@ import (
 	"github.com/seachicken/inga/go/internal/analyzer"
 )
 
-func Test_IntegrationFrontendHTTPImpact(t *testing.T) {
+func Test_IntegrationTypeScriptFrontendHTTPImpact(t *testing.T) {
 	root := t.TempDir()
 	files := map[string]string{
 		"frontend/package.json": `{}`,
