@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Keep the parser versions used in Go CI and release archives identical.
-JAVAPARSER_VERSION=0.7.6
+JAVAPARSER_VERSION=0.7.7
 KTPARSER_VERSION=0.1.8
 JVM_DEPENDENCY_LOADER_VERSION=0.9.1
 SPRING_PROPERTY_LOADER_VERSION=0.3.2
