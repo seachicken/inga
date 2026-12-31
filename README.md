@@ -12,6 +12,7 @@ This tool improves software quality by detecting unintended changes at an early 
 
 ## Supported Languages
 
+- Go
 - Java
 - JavaScript
 - Kotlin
@@ -40,19 +41,6 @@ Filenames of glob pattern matching to include from analysis. (e.g. "core/**/*.ts
 `--exclude <string>`
 
 Filenames of glob pattern matching to exclude from analysis. (e.g. "**/*.test.(ts|tsx)")
-
-### Spring Boot service connections
-
-Inga can infer HTTP connections from Spring Boot application names, ports and context paths. If services share an address or use a deployment-specific hostname, add an optional `.inga.yml` file to the workspace root:
-
-```yaml
-servers:
-  - path: services/orders
-    clients:
-      - path: services/api
-```
-
-Paths are relative to the workspace root. For a configured server, Inga searches its listed client modules and gives those connections priority when matching HTTP methods and paths. Unconfigured servers still use automatic discovery. If more than one explicitly connected service has a matching endpoint, the URL authority helps distinguish them.
 
 ### Run on IntelliJ
 
