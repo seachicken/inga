@@ -15,6 +15,7 @@ type Server struct {
 	OnModulePaths     func() ([]string, error)
 	OnDiffChanged     func(string, string) error
 	OnDocumentChanged func(string, int) error
+	OnCursorChanged   func(string, int, int) error
 }
 
 func New(input io.Reader, output io.Writer) *Server {
@@ -76,6 +77,23 @@ func (s *Server) handle(message Message) error {
 		}
 		if s.OnDiffChanged != nil {
 			return s.OnDiffChanged(params.Diff, params.URI)
+		}
+		return nil
+	case "inga/cursorChanged":
+		var params struct {
+			TextDocument struct {
+				URI string `json:"uri"`
+			} `json:"textDocument"`
+			Position struct {
+				Line      int `json:"line"`
+				Character int `json:"character"`
+			} `json:"position"`
+		}
+		if err := json.Unmarshal(message.Params, &params); err != nil {
+			return err
+		}
+		if s.OnCursorChanged != nil && params.TextDocument.URI != "" && params.Position.Line >= 0 && params.Position.Character >= 0 {
+			return s.OnCursorChanged(params.TextDocument.URI, params.Position.Line+1, params.Position.Character)
 		}
 		return nil
 	case "textDocument/didChange":

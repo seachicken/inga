@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -82,14 +83,17 @@ func main() {
 
 		var currentResults [][]report.Entry
 		var activeURI string
-		var activeLine int
+		var activeLine, activeCharacter int
+		var hasCursorPosition bool
+		firstAnalysis := true
+		var previousAnalysisFailed bool
 		service.OnInitialize = func() error {
 			if _, err := os.Stat(previewPath); filepath.Clean(configPath) != filepath.Clean(previewPath) || os.IsNotExist(err) {
 				if err := settings.Save(previewPath); err != nil {
 					return err
 				}
 			}
-			if err := report.WriteProgress(*outputPath, false); err != nil {
+			if err := report.WriteProgress(*outputPath, true); err != nil {
 				return err
 			}
 			if err := report.Write(*outputPath, nil); err != nil {
@@ -97,9 +101,23 @@ func main() {
 			}
 			return report.WriteState(*outputPath, nil)
 		}
+		writeActiveState := func() error {
+			if hasCursorPosition {
+				return report.WriteCursorState(*outputPath, cursorPosition(*root, activeURI, activeLine, activeCharacter, session.workspace, currentResults))
+			}
+			return report.WriteState(*outputPath, activePosition(*root, activeURI, activeLine, currentResults))
+		}
 		service.OnDocumentChanged = func(uri string, line int) error {
+			if hasCursorPosition {
+				return nil
+			}
 			activeURI, activeLine = uri, line
-			return report.WriteState(*outputPath, activePosition(*root, uri, line, currentResults))
+			return writeActiveState()
+		}
+		service.OnCursorChanged = func(uri string, line, character int) error {
+			hasCursorPosition = true
+			activeURI, activeLine, activeCharacter = uri, line, character
+			return writeActiveState()
 		}
 		service.OnDiffChanged = func(patch, uri string) error {
 			lastPatch = patch
@@ -113,7 +131,7 @@ func main() {
 					initial = append(initial, *target)
 				}
 			}
-			return report.TrackAnalysisWithProgress(*outputPath, initial, func(update func([]report.Position)) error {
+			analysisErr := report.TrackAnalysisWithProgress(*outputPath, initial, func(update func([]report.Position)) error {
 				_, results, err := session.analyze(strings.NewReader(patch), includePatterns, excludePatterns, settings, update)
 				if err != nil {
 					return err
@@ -122,11 +140,17 @@ func main() {
 					return err
 				}
 				currentResults = results
-				if uri != "" && uri != activeURI {
+				if !hasCursorPosition && uri != "" && uri != activeURI && activePosition(*root, uri, 0, currentResults) != nil {
 					activeURI, activeLine = uri, 0
 				}
-				return report.WriteState(*outputPath, activePosition(*root, activeURI, activeLine, currentResults))
+				return writeActiveState()
 			})
+			if firstAnalysis || previousAnalysisFailed || analysisErr != nil {
+				firstAnalysis = false
+				previousAnalysisFailed = analysisErr != nil
+				return errors.Join(analysisErr, report.WriteAnalysisResult(*outputPath, analysisErr))
+			}
+			return analysisErr
 		}
 		service.OnConfigUpdated = func() {
 			if lastPatch != "" {
@@ -428,11 +452,42 @@ func (r *impactReporter) entries(locations []index.LocatedSymbol, impacts []inde
 	return entries, nil
 }
 
-// activePosition matches the edited document to an origin in the current report.
-func activePosition(root, uri string, line int, results [][]report.Entry) *report.Position {
+// cursorPosition uses indexed declaration ranges rather than proximity to changed lines.
+func cursorPosition(root, uri string, line, character int, workspace *index.Workspace, results [][]report.Entry) *report.Position {
+	path := relativeDocumentPath(root, uri)
+	if path == "" || !filepath.IsLocal(path) {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
+	if err != nil {
+		return nil
+	}
+	content := string(data)
+	utf16Offsets := filepath.Ext(path) != ".go"
+	offset, err := position.CursorOffset(content, line, character, utf16Offsets)
+	if err != nil {
+		return nil
+	}
+	symbol, found := workspace.SymbolAt(path, offset)
+	if !found {
+		return nil
+	}
+	symbolLine, column := position.LineColumn(content, symbol.Position, utf16Offsets)
+	for _, group := range results {
+		for _, entry := range group {
+			origin := entry.Origin
+			if entry.Type == "entrypoint" && origin.Path == path && origin.Name == symbol.Name && origin.Line == symbolLine && origin.Offset == column {
+				return &origin
+			}
+		}
+	}
+	return nil
+}
+
+func relativeDocumentPath(root, uri string) string {
 	parsed, err := url.Parse(uri)
 	if err != nil || parsed.Scheme != "file" {
-		return nil
+		return ""
 	}
 	path := parsed.Path
 	if runtime.GOOS == "windows" && len(path) > 2 && path[0] == '/' && path[2] == ':' {
@@ -440,13 +495,21 @@ func activePosition(root, uri string, line int, results [][]report.Entry) *repor
 	}
 	absoluteRoot, err := filepath.Abs(root)
 	if err != nil {
-		return nil
+		return ""
 	}
 	relative, err := filepath.Rel(absoluteRoot, filepath.FromSlash(path))
 	if err != nil {
+		return ""
+	}
+	return filepath.ToSlash(relative)
+}
+
+// activePosition matches a legacy edit notification to an origin in the current report.
+func activePosition(root, uri string, line int, results [][]report.Entry) *report.Position {
+	relative := relativeDocumentPath(root, uri)
+	if relative == "" {
 		return nil
 	}
-	relative = filepath.ToSlash(relative)
 	var selected *report.Position
 	distance := 0
 	for _, group := range results {

@@ -121,7 +121,10 @@ func (f *typeScriptFile) addDeclaration(item parser.TypeScriptNavigation, parent
 			f.declarations = append(f.declarations, declaration)
 			// A value initialized inside a declaration is part of its execution,
 			// even when no other statement reads the local binding.
-			if parent != "" && (kind == "const" || kind == "let" || kind == "var" || kind == "local var" || (kind == "property" && local && (parentKind == "const" || parentKind == "let" || parentKind == "var" || parentKind == "local var" || parentKind == "property"))) {
+			isLocalBinding := kind == "const" || kind == "let" || kind == "var" || kind == "local var"
+			isObjectMember := kind == "property" || kind == "method" || kind == "getter" || kind == "setter"
+			parentIsValue := parentKind == "const" || parentKind == "let" || parentKind == "var" || parentKind == "local var" || parentKind == "property"
+			if parent != "" && (isLocalBinding || (local && isObjectMember && parentIsValue)) {
 				f.analysis.References = append(f.analysis.References, Reference{Caller: parent, Target: id, Position: pos})
 			}
 			parent, parentKind = id, kind
@@ -136,48 +139,6 @@ func (f *typeScriptFile) addDeclaration(item parser.TypeScriptNavigation, parent
 	}
 }
 
-func typeScriptRanges(symbol Symbol) []SourceRange {
-	return append([]SourceRange{{Start: symbol.Start, End: symbol.End}}, symbol.MappingRanges...)
-}
-
-// TypeScriptChangedSymbols prefers a nested declaration when it covers the
-// affected range. An edit spanning a scope and its children can still affect
-// the containing declaration as a whole.
-func TypeScriptChangedSymbols(symbols []Symbol, start, end int) []string {
-	type match struct {
-		id   string
-		span SourceRange
-	}
-	var matches []match
-	for _, symbol := range symbols {
-		for _, span := range typeScriptRanges(symbol) {
-			if (span.Start < end && start < span.End) || (start == end && span.Start <= start && start < span.End) {
-				matches = append(matches, match{symbol.ID, span})
-			}
-		}
-	}
-	var result []string
-	seen := make(map[string]bool)
-	for _, candidate := range matches {
-		covered := false
-		for _, other := range matches {
-			if other.id == candidate.id || other.span.End-other.span.Start >= candidate.span.End-candidate.span.Start {
-				continue
-			}
-			if candidate.span.Start <= other.span.Start && other.span.End <= candidate.span.End &&
-				other.span.Start <= max(start, candidate.span.Start) && min(end, candidate.span.End) <= other.span.End {
-				covered = true
-				break
-			}
-		}
-		if !covered && !seen[candidate.id] {
-			seen[candidate.id] = true
-			result = append(result, candidate.id)
-		}
-	}
-	return PreferChangedFields(symbols, result, start, end)
-}
-
 // declarationsAt returns the most specific declaration or JSX element enclosing
 // a reference. Import aliases are resolved by tsserver and are not callers.
 func (f *typeScriptFile) declarationsAt(offset int) []string {
@@ -187,7 +148,7 @@ func (f *typeScriptFile) declarationsAt(offset int) []string {
 		if declaration.kind == "alias" {
 			continue
 		}
-		for _, span := range typeScriptRanges(declaration.Symbol) {
+		for _, span := range SymbolRanges(declaration.Symbol) {
 			length := span.End - span.Start
 			if span.Start <= offset && offset < span.End && length <= best {
 				if length < best {
@@ -346,7 +307,7 @@ func TypeScriptProject(root string, paths []string, changes []diff.Range, stderr
 		if err != nil {
 			return nil, err
 		}
-		for _, id := range TypeScriptChangedSymbols(file.analysis.Symbols, start, end) {
+		for _, id := range ChangedSymbols(file.analysis.Symbols, start, end) {
 			enqueue(id)
 		}
 	}

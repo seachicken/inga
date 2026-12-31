@@ -110,3 +110,31 @@ func Test_ServerServiceConfig(t *testing.T) {
 		t.Fatal("configuration was not applied")
 	}
 }
+
+func Test_CursorChanged(t *testing.T) {
+	var input, output bytes.Buffer
+	client := NewProtocol(&output, &input)
+	message := Message{JSONRPC: "2.0", Method: "inga/cursorChanged", Params: json.RawMessage(`{"textDocument":{"uri":"file:///project/main.go"},"position":{"line":7,"character":3}}`)}
+	if err := client.Write(message); err != nil {
+		t.Fatal(err)
+	}
+	service := New(&input, &output)
+	calls := 0
+	service.OnCursorChanged = func(uri string, line, character int) error {
+		calls++
+		if uri != "file:///project/main.go" || line != 8 || character != 3 {
+			t.Fatalf("unexpected cursor: %s line %d character %d", uri, line, character)
+		}
+		return nil
+	}
+	service.OnDiffChanged = func(_, _ string) error {
+		t.Fatal("cursor movement should not run analysis")
+		return nil
+	}
+	if err := service.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("got %d cursor notifications; want 1", calls)
+	}
+}

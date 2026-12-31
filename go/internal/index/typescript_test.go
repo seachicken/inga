@@ -111,3 +111,48 @@ func Test_IntegrationTypeScriptAndJavaScriptFieldImpact(t *testing.T) {
 		}
 	}
 }
+
+func Test_IntegrationTypeScriptAndJavaScriptCallbackObjectImpact(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"tsconfig.json": `{"compilerOptions":{"allowJs":true},"include":["**/*"]}`,
+		"callbacks.ts":  "export function changed() { return 1; }\nexport function setup() { const callbacks = { onClick() { return changed(); } }; return callbacks; }\n",
+		"legacy.js":     "export function changedJs() { return 1; }\nexport function setupJs() { const callbacks = { onClick() { return changedJs(); } }; return callbacks; }\n",
+	}
+	for path, content := range files {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changes := []diff.Range{{Path: "callbacks.ts", Start: 1, End: 1}, {Path: "legacy.js", Start: 1, End: 1}}
+	analyses, err := analyzer.TypeScriptProject(root, []string{"callbacks.ts", "legacy.js"}, changes, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace := NewWorkspace(root)
+	for path, analysis := range analyses {
+		workspace.ReplaceAnalysis(path, analysis)
+	}
+	for _, change := range changes {
+		start, end, err := position.UTF16TrimmedRange(files[change.Path], 1, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]bool{}
+		for _, location := range workspace.Locations(workspace.Impact(change.Path, start, end)) {
+			got[location.Symbol.Name] = true
+			if location.Path != change.Path {
+				t.Errorf("unrelated callback impacted: %+v", location)
+			}
+		}
+		setup := "setup"
+		if change.Path == "legacy.js" {
+			setup = "setupJs"
+		}
+		for _, want := range []string{"onClick", "callbacks", setup} {
+			if !got[want] {
+				t.Errorf("%s missing %s: %v", change.Path, want, got)
+			}
+		}
+	}
+}

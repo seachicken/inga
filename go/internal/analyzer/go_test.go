@@ -183,6 +183,17 @@ func Test_GoPackagesResolvesInterfaceImplementations(t *testing.T) {
 	if targets["(example.com/sample/impl.Incomplete).Run"] {
 		t.Errorf("included incomplete implementation: %v", targets)
 	}
+	api := analyses["api/api.go"]
+	for _, symbol := range api.Symbols {
+		if symbol.Name == "Run" {
+			changed := ChangedSymbols(api.Symbols, symbol.Start, symbol.End)
+			if len(changed) != 1 || changed[0] != symbol.ID || !targets[symbol.ID] {
+				t.Fatalf("interface method does not resolve independently: %#v; %v", symbol, changed)
+			}
+			return
+		}
+	}
+	t.Fatal("missing interface method declaration")
 }
 
 func Test_GoPackagesFieldReferences(t *testing.T) {
@@ -223,4 +234,27 @@ func Test_GoPackagesFieldReferences(t *testing.T) {
 	if len(got) != 2 || !got["example.com/sample.Broker"] || !got["example.com/sample.Make"] {
 		t.Fatalf("unexpected field callers: %v", got)
 	}
+}
+
+func Test_GoReferencesInsideFunctionLiterals(t *testing.T) {
+	const code = `package sample
+func changed() {}
+func setup() func() { return func() { changed() } }
+func unrelated() {}
+`
+	files := token.NewFileSet()
+	file, err := parser.ParseFile(files, "sample.go", code, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{Defs: make(map[*ast.Ident]types.Object), Uses: make(map[*ast.Ident]types.Object)}
+	if _, err := (&types.Config{}).Check("sample", files, []*ast.File{file}, info); err != nil {
+		t.Fatal(err)
+	}
+	for _, reference := range Go(file, files, info).References {
+		if reference.Caller == "sample.setup" && reference.Target == "sample.changed" {
+			return
+		}
+	}
+	t.Fatal("missing reference within returned function literal")
 }

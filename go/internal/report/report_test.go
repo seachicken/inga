@@ -103,3 +103,25 @@ func Test_TrackAnalysisReportsSymbolTargets(t *testing.T) {
 		t.Fatalf("progress targets remained after analysis: %v %v", active, positions)
 	}
 }
+
+func Test_WriteAnalysisResultReplacesInitialLoading(t *testing.T) {
+	directory := t.TempDir()
+	if err := WriteProgress(directory, true); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, "progress.json")
+	for _, result := range []struct {
+		err  error
+		want string
+	}{
+		{errors.New("missing dependency"), `{"analyzing":false,"error":"missing dependency"}`},
+		{nil, `{"analyzing":false}`},
+	} {
+		if err := WriteAnalysisResult(directory, result.err); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != result.want {
+			t.Fatalf("unexpected progress: %s, %v", data, err)
+		}
+	}
+}

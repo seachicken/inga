@@ -226,3 +226,32 @@ func Test_JavaMemberReferenceResolvesOnlyReceiverMethods(t *testing.T) {
 		t.Fatalf("got %v; want %v", got, want)
 	}
 }
+
+func Test_JavaAnonymousCallbacksReferenceEnclosingMethods(t *testing.T) {
+	root, err := ast.Decode([]byte(`{"type":"COMPILATION_UNIT","children":[
+		{"type":"CLASS","name":"Factory","fqName":"demo.Factory","children":[
+			{"type":"METHOD","name":"changed","fqName":"demo.Factory.changed","startPos":10,"endPos":20},
+			{"type":"METHOD","name":"create","fqName":"demo.Factory.create","startPos":30,"endPos":90,"children":[
+				{"type":"NEW_CLASS","startPos":40,"endPos":85,"children":[{"type":"CLASS","name":"","fqName":"demo.Factory$1","pos":42,"children":[
+					{"type":"METHOD","name":"run","fqName":"demo.Factory$1.run","startPos":50,"endPos":80,"children":[
+						{"type":"METHOD_INVOCATION","pos":60,"children":[{"type":"IDENTIFIER","name":"changed","fqName":"demo.Factory.changed"}]}
+					]}
+				]}]}
+			]}
+		]}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := Java(root)
+	want := []Reference{
+		{Caller: "demo.Factory.create", Target: "demo.Factory$1.run", Position: 42},
+		{Caller: "demo.Factory$1.run", Target: "demo.Factory.changed", Position: 60},
+	}
+	if !reflect.DeepEqual(got.References, want) {
+		t.Fatalf("got %#v; want %#v", got.References, want)
+	}
+	if len(got.Symbols) != 3 || got.Symbols[2].ID != "demo.Factory$1.run" {
+		t.Fatalf("missing anonymous method: %#v", got.Symbols)
+	}
+}

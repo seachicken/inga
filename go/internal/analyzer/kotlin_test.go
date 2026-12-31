@@ -100,3 +100,43 @@ func Test_KotlinHierarchyResolvesInheritedMethods(t *testing.T) {
 		t.Fatalf("got %#v; want %#v", got, want)
 	}
 }
+
+func Test_KotlinResolvesCallsFromAnonymousObjectMethods(t *testing.T) {
+	root, err := ast.Decode([]byte(`{"type":"kotlin.FILE","packageName":"demo","children":[
+		{"type":"CLASS","name":"Factory","children":[{"type":"CLASS_BODY","children":[
+			{"type":"FUN","name":"gitDiff","fqName":"demo.Factory.gitDiff","textRange":{"startOffset":0,"endOffset":15}},
+			{"type":"FUN","name":"create","fqName":"demo.Factory.create","textRange":{"startOffset":20,"endOffset":200},"children":[
+				{"type":"OBJECT_LITERAL","children":[{"type":"OBJECT_DECLARATION","textOffset":30,"children":[{"type":"CLASS_BODY","children":[
+					{"type":"FUN","name":"changed","textOffset":40,"textRange":{"startOffset":40,"endOffset":85},"children":[
+						{"type":"LAMBDA_EXPRESSION","children":[{"type":"CALL_EXPRESSION","textOffset":50,"children":[{"type":"REFERENCE_EXPRESSION","name":"gitDiff"}]}]},
+						{"type":"CALL_EXPRESSION","textOffset":70,"children":[{"type":"REFERENCE_EXPRESSION","name":"local"}]}
+					]},
+					{"type":"FUN","name":"local","textOffset":90,"textRange":{"startOffset":90,"endOffset":99}}
+				]}]}]},
+				{"type":"OBJECT_LITERAL","children":[{"type":"OBJECT_DECLARATION","textOffset":100,"children":[{"type":"CLASS_BODY","children":[
+					{"type":"FUN","name":"changed","textOffset":110,"textRange":{"startOffset":110,"endOffset":150},"children":[
+						{"type":"CALL_EXPRESSION","textOffset":130,"children":[{"type":"REFERENCE_EXPRESSION","name":"gitDiff"}]}
+					]}
+				]}]}]}
+			]}
+		]}]}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := Kotlin(root)
+	want := []Reference{
+		{Caller: "demo.Factory.create", Target: "demo.Factory.create.<object@30>.changed", Position: 40},
+		{Caller: "demo.Factory.create", Target: "demo.Factory.create.<object@30>.local", Position: 90},
+		{Caller: "demo.Factory.create", Target: "demo.Factory.create.<object@100>.changed", Position: 110},
+		{Caller: "demo.Factory.create.<object@30>.changed", Target: "demo.Factory.gitDiff", Position: 50},
+		{Caller: "demo.Factory.create.<object@30>.changed", Target: "demo.Factory.create.<object@30>.local", Position: 70},
+		{Caller: "demo.Factory.create.<object@100>.changed", Target: "demo.Factory.gitDiff", Position: 130},
+	}
+	if !reflect.DeepEqual(got.References, want) {
+		t.Fatalf("got %#v; want %#v", got.References, want)
+	}
+	if len(got.Symbols) != 5 {
+		t.Fatalf("expected distinct object methods, got %#v", got.Symbols)
+	}
+}

@@ -163,23 +163,7 @@ func (w *Workspace) changedSymbols(path string, start, end int) []string {
 		w.references.Replace("", references)
 		w.hierarchyDirty = false
 	}
-	if source.IsTypeScript(path) {
-		return analyzer.TypeScriptChangedSymbols(w.symbols[path], start, end)
-	}
-	var changed []string
-	for _, symbol := range w.symbols[path] {
-		if symbol.Start <= end && symbol.End >= start {
-			changed = append(changed, symbol.ID)
-			continue
-		}
-		for _, mapping := range symbol.MappingRanges {
-			if mapping.Start <= end && mapping.End >= start {
-				changed = append(changed, symbol.ID)
-				break
-			}
-		}
-	}
-	return analyzer.PreferChangedFields(w.symbols[path], changed, start, end)
+	return analyzer.ChangedSymbols(w.symbols[path], start, end)
 }
 
 // ImpactedSymbol associates a reachable declaration with the symbol from which
@@ -330,6 +314,24 @@ func (w *Workspace) ChangedLocations(path string, start, end int) []LocatedSymbo
 		}
 	}
 	return locations
+}
+
+// SymbolAt returns the innermost declaration containing the source offset.
+func (w *Workspace) SymbolAt(path string, offset int) (analyzer.Symbol, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var selected analyzer.Symbol
+	found := false
+	var bestLength int
+	for _, symbol := range w.symbols[path] {
+		for _, span := range analyzer.SymbolRanges(symbol) {
+			length := span.End - span.Start
+			if span.Start <= offset && offset < span.End && (!found || length < bestLength) {
+				selected, found, bestLength = symbol, true, length
+			}
+		}
+	}
+	return selected, found
 }
 
 // Locations returns declarations for the requested symbols.

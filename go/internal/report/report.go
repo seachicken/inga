@@ -57,8 +57,35 @@ func WriteState(directory string, position *Position) error {
 	return writeFile(directory, "state.json", data)
 }
 
+// WriteCursorState distinguishes a cursor outside a changed declaration from
+// an unavailable edit state. A null value clears the UI's previous highlight.
+func WriteCursorState(directory string, position *Position) error {
+	data, err := json.Marshal(struct {
+		DidChange *Position `json:"didChange"`
+	}{position})
+	if err != nil {
+		return err
+	}
+	return writeFile(directory, "state.json", data)
+}
+
 func WriteProgress(directory string, analyzing bool) error {
 	return writeProgress(directory, analyzing, nil)
+}
+
+// WriteAnalysisResult clears initial loading and reports analysis errors.
+func WriteAnalysisResult(directory string, analysisErr error) error {
+	if analysisErr == nil {
+		return WriteProgress(directory, false)
+	}
+	data, err := json.Marshal(struct {
+		Analyzing bool   `json:"analyzing"`
+		Error     string `json:"error"`
+	}{Error: analysisErr.Error()})
+	if err != nil {
+		return err
+	}
+	return writeFile(directory, "progress.json", data)
 }
 
 func writeProgress(directory string, analyzing bool, positions []Position) error {

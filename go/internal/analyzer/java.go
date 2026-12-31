@@ -39,10 +39,26 @@ func Java(root *ast.Node) JavaAnalysis {
 			}
 		}
 		if javaClass(node) {
-			if owner != "" {
-				owner += "."
+			enclosingCaller := caller
+			if node.QualifiedName != "" {
+				owner = node.QualifiedName
+			} else if node.Name != "" {
+				if owner != "" {
+					owner += "."
+				}
+				owner += node.Name
+			} else {
+				// Older parser output identifies anonymous owners through their methods.
+				for _, child := range node.Children {
+					if child != nil && child.Type == "METHOD" && child.QualifiedName != "" {
+						name, _, _ := strings.Cut(child.QualifiedName, "-")
+						if index := strings.LastIndex(name, "."); index >= 0 {
+							owner = name[:index]
+							break
+						}
+					}
+				}
 			}
-			owner += node.Name
 			caller = ""
 			methods = make(map[string][]string)
 			variables = make(map[string]string)
@@ -63,12 +79,15 @@ func Java(root *ast.Node) JavaAnalysis {
 				if child != nil && child.Type == "METHOD" && child.QualifiedName != "" && child.End >= child.Start {
 					methods[child.Name] = append(methods[child.Name], child.QualifiedName)
 					result.DeclaredMethods = append(result.DeclaredMethods, child.QualifiedName)
+					if node.Name == "" && enclosingCaller != "" && child.Name != "" {
+						result.References = append(result.References, Reference{Caller: enclosingCaller, Target: child.QualifiedName, Position: node.Position})
+					}
 					if child.Name != node.Name && javaVirtualMethod(child) {
 						class.Methods = append(class.Methods, child.QualifiedName)
 					}
 				}
 			}
-			if node.Name != "" {
+			if node.Name != "" || node.QualifiedName != "" {
 				result.Classes = append(result.Classes, class)
 			}
 		}
@@ -104,7 +123,9 @@ func Java(root *ast.Node) JavaAnalysis {
 				}
 				selector := parent != nil && parent.Type == "METHOD_INVOCATION" && len(parent.Children) > 0 && parent.Children[0] == node
 				if node.Type == "IDENTIFIER" && !selector && !locals[node.Name] && javaFieldIdentifier(node, parent) {
-					if fields[node.Name] {
+					if node.QualifiedName != "" {
+						target = node.QualifiedName
+					} else if fields[node.Name] {
 						target = owner + "." + node.Name
 					} else if owner != "" {
 						result.FieldAccesses = append(result.FieldAccesses, JavaFieldAccess{Owner: owner, Caller: caller, Name: node.Name, Position: node.Position})

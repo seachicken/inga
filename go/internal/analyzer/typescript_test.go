@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func Test_TypeScriptSelectsNestedDeclarationWithinEdit(t *testing.T) {
+func Test_ChangedSymbolsSelectsNestedDeclarationWithinEdit(t *testing.T) {
 	symbols := []Symbol{
 		{ID: "outer", Start: 0, End: 100},
 		{ID: "first", Start: 10, End: 30},
@@ -20,7 +20,7 @@ func Test_TypeScriptSelectsNestedDeclarationWithinEdit(t *testing.T) {
 		{35, 40, []string{"outer"}},
 		{15, 60, []string{"outer", "first", "second"}},
 	} {
-		if got := TypeScriptChangedSymbols(symbols, test.start, test.end); !reflect.DeepEqual(got, test.want) {
+		if got := ChangedSymbols(symbols, test.start, test.end); !reflect.DeepEqual(got, test.want) {
 			t.Errorf("%d:%d got %v want %v", test.start, test.end, got, test.want)
 		}
 	}

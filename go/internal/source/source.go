@@ -2,8 +2,10 @@
 package source
 
 import (
+	"bytes"
 	"fmt"
 	"io/fs"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -82,7 +84,42 @@ func Discover(root string, include, exclude []string) ([]File, error) {
 		}
 		return nil
 	})
-	return files, err
+	if err != nil {
+		return nil, err
+	}
+	return excludeGitIgnored(root, files), nil
+}
+
+// Keep generated and ignored sources out of analysis, while retaining tracked
+// files even when their names match an ignore rule. Non-Git workspaces still
+// use the normal include and exclude patterns.
+func excludeGitIgnored(root string, files []File) []File {
+	if len(files) == 0 {
+		return files
+	}
+	var paths bytes.Buffer
+	for _, file := range files {
+		paths.WriteString(file.Path)
+		paths.WriteByte(0)
+	}
+	command := exec.Command("git", "check-ignore", "-z", "--stdin")
+	command.Dir = root
+	command.Stdin = &paths
+	output, err := command.Output()
+	if err != nil {
+		return files
+	}
+	ignored := make(map[string]bool)
+	for _, path := range bytes.Split(output, []byte{0}) {
+		ignored[string(path)] = true
+	}
+	var selected []File
+	for _, file := range files {
+		if !ignored[file.Path] {
+			selected = append(selected, file)
+		}
+	}
+	return selected
 }
 
 func compilePatterns(patterns []string) ([]*regexp.Regexp, error) {

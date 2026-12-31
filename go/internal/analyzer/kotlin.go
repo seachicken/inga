@@ -79,17 +79,31 @@ func KotlinWithSource(root *ast.Node, content string) KotlinAnalysis {
 	properties := make(map[string]bool)
 	propertyNodes := make(map[*ast.Node]string)
 	propertyTypes := make(map[string]string)
+	functionIDs := make(map[*ast.Node]string)
+	anonymousOwners := make(map[*ast.Node]string)
+	anonymousCallers := make(map[string]string)
+	enclosingOwners := make(map[string]string)
 	units := utf16.Encode([]rune(content))
-	var collect func(*ast.Node, string, bool)
-	collect = func(node *ast.Node, owner string, constructor bool) {
+	var collect func(*ast.Node, string, string, bool)
+	collect = func(node *ast.Node, owner, scope string, constructor bool) {
 		if node == nil {
 			return
 		}
 		if node.Type == "CLASS" || node.Type == "OBJECT_DECLARATION" {
 			constructor = false
 		}
+		if node.Type == "OBJECT_DECLARATION" && node.Name == "" {
+			anonymousOwner := kotlinQualifiedName(scope, "<object@"+strconv.Itoa(node.TextOffset)+">")
+			anonymousOwners[node] = anonymousOwner
+			if methods[scope] || properties[scope] {
+				anonymousCallers[anonymousOwner] = scope
+			}
+			enclosingOwners[anonymousOwner] = owner
+			owner, scope = anonymousOwner, anonymousOwner
+		}
 		if (node.Type == "CLASS" || node.Type == "OBJECT_DECLARATION") && node.Name != "" {
 			owner = kotlinQualifiedName(owner, node.Name)
+			scope = owner
 			class := KotlinClass{ID: owner}
 			for _, child := range node.Children {
 				if child == nil {
@@ -120,10 +134,23 @@ func KotlinWithSource(root *ast.Node, content string) KotlinAnalysis {
 			}
 			result.Classes = append(result.Classes, class)
 		}
-		if node.Type == "FUN" && node.QualifiedName != "" && node.TextRange != nil {
-			id := kotlinFunctionID(node.QualifiedName, kotlinArity(node, "VALUE_PARAMETER_LIST", "VALUE_PARAMETER"))
-			methods[id] = true
-			result.Symbols = append(result.Symbols, Symbol{ID: id, Name: node.Name, Start: node.TextRange.Start, End: node.TextRange.End, Position: node.TextOffset})
+		if node.Type == "FUN" && node.TextRange != nil {
+			qualifiedName := node.QualifiedName
+			// The Kotlin parser omits qualified names for methods of object literals.
+			_, isAnonymousOwner := enclosingOwners[owner]
+			if qualifiedName == "" && node.Name != "" && scope == owner && isAnonymousOwner {
+				qualifiedName = kotlinQualifiedName(owner, node.Name)
+			}
+			if qualifiedName != "" {
+				id := kotlinFunctionID(qualifiedName, kotlinArity(node, "VALUE_PARAMETER_LIST", "VALUE_PARAMETER"))
+				functionIDs[node] = id
+				methods[id] = true
+				if enclosing := anonymousCallers[owner]; enclosing != "" && scope == owner {
+					result.References = append(result.References, Reference{Caller: enclosing, Target: id, Position: node.TextOffset})
+				}
+				scope = id
+				result.Symbols = append(result.Symbols, Symbol{ID: id, Name: node.Name, Start: node.TextRange.Start, End: node.TextRange.End, Position: node.TextOffset})
+			}
 		}
 		if node.Type == "PRIMARY_CONSTRUCTOR" {
 			constructor = true
@@ -139,14 +166,15 @@ func KotlinWithSource(root *ast.Node, content string) KotlinAnalysis {
 			id := kotlinPropertyID(name)
 			properties[id] = true
 			propertyNodes[node] = id
+			scope = id
 			propertyTypes[id] = qualify(kotlinVariableType(node))
 			result.Symbols = append(result.Symbols, Symbol{ID: id, Name: node.Name, Start: node.TextRange.Start, End: node.TextRange.End, Position: node.TextOffset, Field: true})
 		}
 		for _, child := range node.Children {
-			collect(child, owner, constructor && (node.Type == "PRIMARY_CONSTRUCTOR" || node.Type == "VALUE_PARAMETER_LIST"))
+			collect(child, owner, scope, constructor && (node.Type == "PRIMARY_CONSTRUCTOR" || node.Type == "VALUE_PARAMETER_LIST"))
 		}
 	}
-	collect(root, root.PackageName, false)
+	collect(root, root.PackageName, root.PackageName, false)
 
 	var receiverType func(*ast.Node, string, map[string]string) string
 	receiverType = func(node *ast.Node, owner string, variables map[string]string) string {
@@ -201,16 +229,28 @@ func KotlinWithSource(root *ast.Node, content string) KotlinAnalysis {
 			}
 			variables = make(map[string]string)
 		}
+		if anonymousOwner := anonymousOwners[node]; anonymousOwner != "" {
+			owner = anonymousOwner
+		}
 		if node.Type == "FUN" {
-			if node.QualifiedName == "" {
-				return
+			if id := functionIDs[node]; id != "" {
+				caller = id
+				if node.QualifiedName != "" {
+					owner = strings.TrimSuffix(node.QualifiedName, "."+node.Name)
+					if owner == node.QualifiedName || owner == root.PackageName {
+						owner = ""
+					}
+					variables = make(map[string]string)
+				} else {
+					// Object methods can capture locals and access their enclosing class.
+					variables = maps.Clone(variables)
+					if variables == nil {
+						variables = make(map[string]string)
+					}
+				}
+			} else {
+				variables = maps.Clone(variables)
 			}
-			caller = kotlinFunctionID(node.QualifiedName, kotlinArity(node, "VALUE_PARAMETER_LIST", "VALUE_PARAMETER"))
-			owner = strings.TrimSuffix(node.QualifiedName, "."+node.Name)
-			if owner == node.QualifiedName || owner == root.PackageName {
-				owner = ""
-			}
-			variables = make(map[string]string)
 		}
 		if node.Type == "BLOCK" {
 			variables = maps.Clone(variables)
@@ -259,10 +299,15 @@ func KotlinWithSource(root *ast.Node, content string) KotlinAnalysis {
 						}
 					} else {
 						receiverType = owner
-						member := kotlinFunctionID(kotlinQualifiedName(owner, name), arity)
-						if owner != "" && methods[member] {
-							target = member
-						} else {
+						for current := owner; current != ""; current = enclosingOwners[current] {
+							member := kotlinFunctionID(kotlinQualifiedName(current, name), arity)
+							if methods[member] {
+								target = member
+								receiverType = current
+								break
+							}
+						}
+						if target == "" {
 							target = kotlinFunctionID(qualify(name), arity)
 						}
 					}

@@ -129,6 +129,13 @@ func Go(file *ast.File, files *token.FileSet, info *types.Info) Analysis {
 							addStructFields(node, structure)
 						}
 					}
+					if node, ok := specification.Type.(*ast.InterfaceType); ok && node.Methods != nil {
+						for _, method := range node.Methods.List {
+							for _, name := range method.Names {
+								addDeclaration(info.Defs[name], method, false)
+							}
+						}
+					}
 				case *ast.ValueSpec:
 					for _, name := range specification.Names {
 						addDeclaration(info.Defs[name], specification, false)

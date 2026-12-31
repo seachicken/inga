@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,6 +137,44 @@ func callerSecond() int { return second() }
 	for name := range want {
 		if !seen[name] {
 			t.Errorf("missing impact for %s", name)
+		}
+	}
+}
+
+func Test_CursorSelectsOnlyContainingChangedDeclaration(t *testing.T) {
+	root := t.TempDir()
+	path := "Service.kt"
+	absolute := filepath.Join(root, path)
+	content := "fun changed() {\n  fun nested() {}\n  println(1)\n}\n\nfun unchanged() {}\n"
+	if err := os.WriteFile(absolute, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workspace := index.NewWorkspace(root)
+	outerEnd := strings.Index(content, "\n\n")
+	nestedStart := strings.Index(content, "fun nested")
+	nestedEnd := strings.Index(content, "\n  println")
+	unchangedStart := strings.Index(content, "fun unchanged")
+	workspace.ReplaceAnalysis(path, analyzer.Analysis{Symbols: []analyzer.Symbol{
+		{ID: "changed", Name: "changed", Start: 0, End: outerEnd, Position: 4},
+		{ID: "nested", Name: "nested", Start: nestedStart, End: nestedEnd, Position: nestedStart + 4},
+		{ID: "unchanged", Name: "unchanged", Start: unchangedStart, End: len(content) - 1, Position: unchangedStart + 4},
+	}})
+	changed := report.Position{Path: path, Name: "changed", Line: 1, Offset: 5}
+	results := [][]report.Entry{{{Type: "entrypoint", Origin: changed, Entrypoint: changed}}}
+	uriPath := filepath.ToSlash(absolute)
+	if !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	uri := (&url.URL{Scheme: "file", Path: uriPath}).String()
+	for _, line := range []int{1, 3, 4} {
+		got := cursorPosition(root, uri, line, 0, workspace, results)
+		if got == nil || *got != changed {
+			t.Fatalf("line %d: got %#v, want changed", line, got)
+		}
+	}
+	for _, line := range []int{2, 5, 6} {
+		if got := cursorPosition(root, uri, line, 0, workspace, results); got != nil {
+			t.Fatalf("line %d should have no selected change: %#v", line, got)
 		}
 	}
 }

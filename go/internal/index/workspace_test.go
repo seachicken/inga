@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/seachicken/inga/go/internal/analyzer"
 )
 
 func Test_UpdateChangedFile(t *testing.T) {
@@ -111,5 +113,19 @@ func Test_ImpactFollowsJavaInheritance(t *testing.T) {
 	}
 	if got := workspace.Impact("Child.java", 20, 25); len(got) != 1 || got[0] != "Child.run" {
 		t.Fatalf("stale inheritance impact: %v", got)
+	}
+}
+
+func Test_SymbolAtIncludesAdditionalDeclarationRanges(t *testing.T) {
+	workspace := NewWorkspace(t.TempDir())
+	workspace.ReplaceAnalysis("sample.ts", analyzer.Analysis{Symbols: []analyzer.Symbol{
+		{ID: "outer", Start: 0, End: 100},
+		{ID: "overload", Start: 10, End: 20, MappingRanges: []analyzer.SourceRange{{Start: 70, End: 80}}},
+	}})
+	for _, offset := range []int{15, 75} {
+		symbol, ok := workspace.SymbolAt("sample.ts", offset)
+		if !ok || symbol.ID != "overload" {
+			t.Fatalf("offset %d: got %#v", offset, symbol)
+		}
 	}
 }

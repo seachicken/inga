@@ -44,3 +44,20 @@ func Test_LineColumn(t *testing.T) {
 		})
 	}
 }
+
+func Test_CursorOffsetUTF16AndIndentation(t *testing.T) {
+	const content = "a😀\n  f😀()  \n"
+	for _, test := range []struct {
+		character, want int
+		utf16           bool
+	}{
+		{0, 6, true}, // first non-whitespace character on the second line
+		{5, 9, true}, // after the second emoji
+		{5, 13, false},
+	} {
+		got, err := CursorOffset(content, 2, test.character, test.utf16)
+		if err != nil || got != test.want {
+			t.Fatalf("cursor offset got %d, %v; want %d", got, err, test.want)
+		}
+	}
+}
