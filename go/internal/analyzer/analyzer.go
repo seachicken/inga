@@ -19,9 +19,10 @@ type Reference struct {
 }
 
 type Analysis struct {
-	Symbols    []Symbol
-	References []Reference
-	HTTPCalls  []HTTPCall
+	Symbols          []Symbol
+	References       []Reference
+	HTTPCalls        []HTTPCall
+	SpringHTTPGroups []SpringHTTPGroup
 }
 
 // HTTPRoute describes a statically resolved HTTP endpoint.
@@ -34,12 +35,13 @@ type SourceRange struct{ Start, End int }
 
 // HTTPCall is a statically identified request from a source symbol.
 type HTTPCall struct {
-	Caller   string
-	Route    HTTPRoute
-	Host     string
-	Port     string
-	URL      string
-	Position int
+	ExchangeType string
+	Caller       string
+	Route        HTTPRoute
+	Host         string
+	Port         string
+	URL          string
+	Position     int
 }
 
 // PreferChangedFields drops a containing declaration when the edit is fully

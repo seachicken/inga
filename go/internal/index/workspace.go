@@ -16,30 +16,32 @@ import (
 
 // Workspace updates cached ASTs when source contents change.
 type Workspace struct {
-	mu             sync.Mutex
-	root           string
-	index          *Index
-	hashes         map[string][sha256.Size]byte
-	references     *References
-	symbols        map[string][]analyzer.Symbol
-	javaAnalyses   map[string]analyzer.JavaAnalysis
-	kotlinAnalyses map[string]analyzer.KotlinAnalysis
-	hierarchyDirty bool
-	httpCalls      map[string][]analyzer.HTTPCall
-	services       map[string]analyzer.SpringService
-	connections    map[string]map[string]bool
+	mu               sync.Mutex
+	root             string
+	index            *Index
+	hashes           map[string][sha256.Size]byte
+	references       *References
+	symbols          map[string][]analyzer.Symbol
+	javaAnalyses     map[string]analyzer.JavaAnalysis
+	kotlinAnalyses   map[string]analyzer.KotlinAnalysis
+	hierarchyDirty   bool
+	httpCalls        map[string][]analyzer.HTTPCall
+	springHTTPGroups map[string][]analyzer.SpringHTTPGroup
+	services         map[string]analyzer.SpringService
+	connections      map[string]map[string]bool
 }
 
 func NewWorkspace(root string) *Workspace {
 	return &Workspace{
-		root:           root,
-		httpCalls:      make(map[string][]analyzer.HTTPCall),
-		index:          New(),
-		hashes:         make(map[string][sha256.Size]byte),
-		references:     NewReferences(),
-		symbols:        make(map[string][]analyzer.Symbol),
-		javaAnalyses:   make(map[string]analyzer.JavaAnalysis),
-		kotlinAnalyses: make(map[string]analyzer.KotlinAnalysis),
+		root:             root,
+		httpCalls:        make(map[string][]analyzer.HTTPCall),
+		springHTTPGroups: make(map[string][]analyzer.SpringHTTPGroup),
+		index:            New(),
+		hashes:           make(map[string][sha256.Size]byte),
+		references:       NewReferences(),
+		symbols:          make(map[string][]analyzer.Symbol),
+		javaAnalyses:     make(map[string]analyzer.JavaAnalysis),
+		kotlinAnalyses:   make(map[string]analyzer.KotlinAnalysis),
 	}
 }
 
@@ -76,6 +78,7 @@ func (w *Workspace) remove(path string) {
 	w.references.Replace(path, nil)
 	delete(w.symbols, path)
 	delete(w.httpCalls, path)
+	delete(w.springHTTPGroups, path)
 	delete(w.hashes, path)
 	delete(w.javaAnalyses, path)
 	delete(w.kotlinAnalyses, path)
@@ -138,6 +141,7 @@ func (w *Workspace) Update(path string, parse func(string) (json.RawMessage, err
 	w.references.Replace(path, analysis.References)
 	w.symbols[path] = analysis.Symbols
 	w.httpCalls[path] = analysis.HTTPCalls
+	w.springHTTPGroups[path] = analysis.SpringHTTPGroups
 	w.hashes[path] = hash
 	return nil
 }
@@ -159,7 +163,7 @@ func (w *Workspace) changedSymbols(path string, start, end int) []string {
 			paths = append(paths, path)
 		}
 		w.services = analyzer.HTTPServices(w.root, paths)
-		references = append(references, analyzer.ResolveHTTPCalls(w.symbols, w.httpCalls, w.services, w.connections)...)
+		references = append(references, analyzer.ResolveHTTPCalls(w.symbols, analyzer.ApplySpringHTTPGroups(w.httpCalls, w.springHTTPGroups, w.services), w.services, w.connections)...)
 		w.references.Replace("", references)
 		w.hierarchyDirty = false
 	}
@@ -288,6 +292,7 @@ func (w *Workspace) ReplaceAnalysis(path string, analysis analyzer.Analysis) {
 	w.references.Replace(path, analysis.References)
 	w.symbols[path] = append([]analyzer.Symbol(nil), analysis.Symbols...)
 	w.httpCalls[path] = append([]analyzer.HTTPCall(nil), analysis.HTTPCalls...)
+	w.springHTTPGroups[path] = append([]analyzer.SpringHTTPGroup(nil), analysis.SpringHTTPGroups...)
 	w.hierarchyDirty = true
 }
 

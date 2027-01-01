@@ -171,30 +171,8 @@ func springHTTPMethod(name string) string {
 
 func springMapping(annotation *ast.Node, method string) ([]string, []string) {
 	paths, methods := []string{""}, []string{method}
-	arguments := annotation.Children
-	if annotation.Type == "ANNOTATION_ENTRY" {
-		arguments = nil
-		for _, child := range annotation.Children {
-			if child != nil && child.Type == "VALUE_ARGUMENT_LIST" {
-				arguments = child.Children
-				break
-			}
-		}
-	}
-	for _, arg := range arguments {
-		if arg == nil {
-			continue
-		}
-		key, value := "value", arg
-		if arg.Type == "ASSIGNMENT" && len(arg.Children) == 2 && arg.Children[0] != nil {
-			key, value = arg.Children[0].Name, arg.Children[1]
-		}
-		if arg.Type == "VALUE_ARGUMENT" && len(arg.Children) > 0 {
-			value = arg.Children[len(arg.Children)-1]
-			if first := arg.Children[0]; first != nil && first.Type == "VALUE_ARGUMENT_NAME" && len(first.Children) > 0 && first.Children[0] != nil {
-				key = first.Children[0].Name
-			}
-		}
+	for _, arg := range springAnnotationArguments(annotation) {
+		key, value := springAnnotationArgument(arg)
 		switch key {
 		case "value", "path", "url":
 			paths = springValues(value, false)
@@ -211,6 +189,35 @@ func springMapping(annotation *ast.Node, method string) ([]string, []string) {
 		}
 	}
 	return paths, methods
+}
+
+func springAnnotationArguments(annotation *ast.Node) []*ast.Node {
+	if annotation.Type != "ANNOTATION_ENTRY" {
+		return annotation.Children
+	}
+	for _, child := range annotation.Children {
+		if child != nil && child.Type == "VALUE_ARGUMENT_LIST" {
+			return child.Children
+		}
+	}
+	return nil
+}
+
+func springAnnotationArgument(arg *ast.Node) (string, *ast.Node) {
+	if arg == nil {
+		return "", nil
+	}
+	key, value := "value", arg
+	if arg.Type == "ASSIGNMENT" && len(arg.Children) == 2 && arg.Children[0] != nil {
+		key, value = arg.Children[0].Name, arg.Children[1]
+	}
+	if arg.Type == "VALUE_ARGUMENT" && len(arg.Children) > 0 {
+		value = arg.Children[len(arg.Children)-1]
+		if first := arg.Children[0]; first != nil && first.Type == "VALUE_ARGUMENT_NAME" && len(first.Children) > 0 && first.Children[0] != nil {
+			key = first.Children[0].Name
+		}
+	}
+	return key, value
 }
 
 func springValues(node *ast.Node, method bool) []string {

@@ -10,6 +10,7 @@ type jvmHTTPAdapter struct {
 var jvmHTTPAdapters = []jvmHTTPAdapter{{routes: attachSpringRoutes, calls: springClientCalls}, {calls: springExchangeCalls}}
 
 func analyzeJVMHTTP(root *ast.Node, result *Analysis) {
+	result.SpringHTTPGroups = springHTTPGroups(root)
 	for _, adapter := range jvmHTTPAdapters {
 		if adapter.routes != nil {
 			adapter.routes(root, result.Symbols)

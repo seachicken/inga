@@ -95,6 +95,11 @@ func springExchangeCalls(root *ast.Node, symbols []Symbol) []HTTPCall {
 				pos = n.TextOffset
 			}
 			if caller := byPosition[pos]; caller != "" {
+				name, _, _ := strings.Cut(caller, "-")
+				owner := ""
+				if i := strings.LastIndex(name, "."); i >= 0 {
+					owner = name[:i]
+				}
 				for _, a := range springAnnotations(n) {
 					method := annotationMethod(a)
 					if method == "" {
@@ -114,7 +119,7 @@ func springExchangeCalls(root *ast.Node, symbols []Symbol) []HTTPCall {
 							}
 							for _, verb := range methods {
 								if verb != "ANY" {
-									calls = append(calls, HTTPCall{Caller: caller, Route: HTTPRoute{Method: verb}, URL: address, Position: pos})
+									calls = append(calls, HTTPCall{ExchangeType: owner, Caller: caller, Route: HTTPRoute{Method: verb}, URL: address, Position: pos})
 								}
 							}
 						}
