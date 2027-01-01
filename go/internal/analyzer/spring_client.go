@@ -9,6 +9,7 @@ import (
 
 const restTemplate = "org.springframework.web.client.RestTemplate"
 const restOperations = "org.springframework.web.client.RestOperations"
+const restClient = "org.springframework.web.client.RestClient"
 const webClient = "org.springframework.web.reactive.function.client.WebClient"
 
 // springClientCalls resolves literal requests from the parser's invocation trees.
@@ -56,6 +57,7 @@ func springClientCalls(root *ast.Node, symbols []Symbol) []HTTPCall {
 				if child != nil && child.Type == "VARIABLE" {
 					variables[child.Name] = qualify(child.QualifiedName)
 					uriValues[child.Name] = springVariableURI(child, uriValues, qualify)
+					baseURLs[child.Name] = springVariableBaseURL(child, qualify)
 				}
 			}
 			// Kotlin properties and primary constructor parameters are visible throughout the class.
@@ -193,8 +195,8 @@ func javaSpringCall(n *ast.Node, qualify func(string) string, baseURLs, variable
 		verb, verbArgs := javaInvocation(selector.Children[0])
 		if verb != nil {
 			owner, _, _ := strings.Cut(verb.QualifiedName, "-")
-			if qualify(strings.TrimSuffix(owner, "."+verb.Name)) == webClient {
-				route := literalHTTPRoute(webClientMethod(verb.Name, verbArgs), args)
+			if isFluentSpringClient(qualify(strings.TrimSuffix(owner, "."+verb.Name))) || (len(verb.Children) > 0 && isFluentSpringClient(springReceiverType(verb.Children[0], variables, qualify))) {
+				route := HTTPRoute{Method: webClientMethod(verb.Name, verbArgs), Path: javaSpringURI(args[0], uriValues, qualify)}
 				if len(verb.Children) > 0 {
 					route.Path = withSpringBaseURL(route.Path, springReceiverBaseURL(verb.Children[0], baseURLs, qualify))
 				}
@@ -226,16 +228,39 @@ func kotlinInvocation(n *ast.Node) (*ast.Node, string, []*ast.Node) {
 	return n.Children[0], kotlinCallName(call), args
 }
 
-// Kotlin's parser leaves inferred property types unresolved. Recognize the
-// framework's WebClient factory using its imported class name.
+func isFluentSpringClient(name string) bool { return name == webClient || name == restClient }
+
+func springReceiverType(node *ast.Node, variables map[string]string, qualify func(string) string) string {
+	if node == nil {
+		return ""
+	}
+	if typ := variables[node.Name]; typ != "" {
+		return typ
+	}
+	if typ := qualify(node.Name); isFluentSpringClient(typ) {
+		return typ
+	}
+	var receiver *ast.Node
+	var name string
+	if selector, _ := javaInvocation(node); selector != nil && len(selector.Children) > 0 {
+		receiver, name = selector.Children[0], selector.Name
+	} else {
+		receiver, name, _ = kotlinInvocation(node)
+	}
+	switch name {
+	case "create", "builder", "baseUrl", "build", "mutate":
+		return springReceiverType(receiver, variables, qualify)
+	}
+	return ""
+}
+
 func kotlinSpringVariableType(node *ast.Node, qualify func(string) string) string {
 	if name := kotlinVariableType(node); name != "" {
 		return qualify(name)
 	}
 	for _, child := range node.Children {
-		receiver, name, _ := kotlinInvocation(child)
-		if receiver != nil && receiver.Type == "REFERENCE_EXPRESSION" && qualify(receiver.Name) == webClient && name == "create" {
-			return webClient
+		if typ := springReceiverType(child, nil, qualify); isFluentSpringClient(typ) {
+			return typ
 		}
 	}
 	return ""
@@ -264,7 +289,7 @@ func kotlinSpringCall(n *ast.Node, variables map[string]string, qualify func(str
 	}
 	if name == "uri" {
 		base, verb, verbArgs := kotlinInvocation(receiver)
-		if receiverType(base) == webClient {
+		if isFluentSpringClient(receiverType(base)) || isFluentSpringClient(springReceiverType(base, variables, qualify)) {
 			route := literalHTTPRoute(webClientMethod(verb, verbArgs), args)
 			route.Path = withSpringBaseURL(route.Path, springReceiverBaseURL(base, baseURLs, qualify))
 			return route
@@ -292,11 +317,24 @@ func springVariableBaseURL(node *ast.Node, qualify func(string) string) string {
 }
 
 func springFactoryBaseURL(node *ast.Node, qualify func(string) string) string {
-	if selector, args := javaInvocation(node); selector != nil && selector.Name == "create" && len(selector.Children) > 0 && selector.Children[0] != nil && qualify(selector.Children[0].Name) == webClient {
-		return literalHTTPRoute("GET", args).Path
+	var receiver *ast.Node
+	var name string
+	var args []*ast.Node
+	if selector, arguments := javaInvocation(node); selector != nil && len(selector.Children) > 0 {
+		receiver, name, args = selector.Children[0], selector.Name, arguments
+	} else {
+		receiver, name, args = kotlinInvocation(node)
 	}
-	if receiver, name, args := kotlinInvocation(node); receiver != nil && name == "create" && qualify(receiver.Name) == webClient {
-		return literalHTTPRoute("GET", args).Path
+	if receiver == nil {
+		return ""
+	}
+	switch name {
+	case "create", "baseUrl":
+		if isFluentSpringClient(springReceiverType(receiver, nil, qualify)) {
+			return literalHTTPRoute("GET", args).Path
+		}
+	case "build":
+		return springFactoryBaseURL(receiver, qualify)
 	}
 	return ""
 }

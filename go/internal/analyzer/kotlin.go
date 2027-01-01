@@ -288,6 +288,9 @@ func KotlinWithSource(root *ast.Node, content string) KotlinAnalysis {
 							switch receiver.Type {
 							case "REFERENCE_EXPRESSION":
 								receiverType = variables[receiver.Name]
+								if _, local := variables[receiver.Name]; !local {
+									receiverType = propertyTypes[kotlinPropertyID(kotlinQualifiedName(owner, receiver.Name))]
+								}
 							case "THIS_EXPRESSION":
 								receiverType = owner
 							case "CALL_EXPRESSION":

@@ -196,10 +196,18 @@ func springMapping(annotation *ast.Node, method string) ([]string, []string) {
 			}
 		}
 		switch key {
-		case "value", "path":
+		case "value", "path", "url":
 			paths = springValues(value, false)
 		case "method":
 			methods = springValues(value, true)
+			if len(methods) == 0 {
+				for _, v := range springValues(value, false) {
+					switch v {
+					case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE":
+						methods = append(methods, v)
+					}
+				}
+			}
 		}
 	}
 	return paths, methods
