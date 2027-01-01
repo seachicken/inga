@@ -4,7 +4,9 @@ import (
 	"maps"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/seachicken/inga/go/internal/ast"
 )
@@ -14,6 +16,7 @@ type KotlinAnalysis struct {
 	Classes          []KotlinClass
 	Calls            []KotlinCall
 	PropertyAccesses []KotlinPropertyAccess
+	ReturnTypes      map[string]string
 }
 
 type KotlinClass struct {
@@ -29,6 +32,7 @@ type KotlinCall struct {
 	Signature string
 	Position  int
 	Super     bool
+	Chain     []string
 }
 
 type KotlinPropertyAccess struct {
@@ -45,6 +49,7 @@ func Kotlin(root *ast.Node) KotlinAnalysis {
 // properties (val/var) from ordinary parameters; the parser omits those tokens.
 func KotlinWithSource(root *ast.Node, content string) KotlinAnalysis {
 	var result KotlinAnalysis
+	result.ReturnTypes = make(map[string]string)
 	if root == nil {
 		return result
 	}
@@ -92,7 +97,7 @@ func KotlinWithSource(root *ast.Node, content string) KotlinAnalysis {
 		if node.Type == "CLASS" || node.Type == "OBJECT_DECLARATION" {
 			constructor = false
 		}
-		if node.Type == "OBJECT_DECLARATION" && node.Name == "" {
+		if node.Type == "OBJECT_DECLARATION" && node.Name == "" && !kotlinHasModifier(node, "companion") {
 			anonymousOwner := kotlinQualifiedName(scope, "<object@"+strconv.Itoa(node.TextOffset)+">")
 			anonymousOwners[node] = anonymousOwner
 			if methods[scope] || properties[scope] {
@@ -101,8 +106,12 @@ func KotlinWithSource(root *ast.Node, content string) KotlinAnalysis {
 			enclosingOwners[anonymousOwner] = owner
 			owner, scope = anonymousOwner, anonymousOwner
 		}
-		if (node.Type == "CLASS" || node.Type == "OBJECT_DECLARATION") && node.Name != "" {
-			owner = kotlinQualifiedName(owner, node.Name)
+		if (node.Type == "CLASS" || node.Type == "OBJECT_DECLARATION") && (node.Name != "" || kotlinHasModifier(node, "companion")) {
+			name := node.Name
+			if name == "" {
+				name = "Companion"
+			}
+			owner = kotlinQualifiedName(owner, name)
 			scope = owner
 			class := KotlinClass{ID: owner}
 			for _, child := range node.Children {
@@ -132,6 +141,29 @@ func KotlinWithSource(root *ast.Node, content string) KotlinAnalysis {
 					}
 				}
 			}
+			if node.Type == "CLASS" && node.TextRange != nil && !kotlinHasModifier(node, "abstract") {
+				// Constructor declarations cover the class header rather than its member bodies.
+				end := node.TextRange.End
+				arity := 0
+				for _, child := range node.Children {
+					if child == nil {
+						continue
+					}
+					if child.Type == "CLASS_BODY" && child.TextRange != nil {
+						end = child.TextRange.Start
+					}
+					if child.Type == "PRIMARY_CONSTRUCTOR" {
+						arity = kotlinArity(child, "VALUE_PARAMETER_LIST", "VALUE_PARAMETER")
+					}
+				}
+				// The PSI uses CLASS for interfaces too. Only source-backed class declarations are eligible.
+				if node.TextRange.Start >= 0 && node.TextOffset <= len(units) && node.TextRange.Start < node.TextOffset {
+					header := strings.Fields(string(utf16.Decode(units[node.TextRange.Start:node.TextOffset])))
+					if len(header) > 0 && header[len(header)-1] == "class" {
+						result.Symbols = append(result.Symbols, Symbol{ID: kotlinFunctionID(owner, arity), Name: node.Name, Start: node.TextRange.Start, End: end, Position: node.TextOffset})
+					}
+				}
+			}
 			result.Classes = append(result.Classes, class)
 		}
 		if node.Type == "FUN" && node.TextRange != nil {
@@ -145,6 +177,12 @@ func KotlinWithSource(root *ast.Node, content string) KotlinAnalysis {
 				id := kotlinFunctionID(qualifiedName, kotlinArity(node, "VALUE_PARAMETER_LIST", "VALUE_PARAMETER"))
 				functionIDs[node] = id
 				methods[id] = true
+				for _, child := range node.Children {
+					if child != nil && child.Type == "TYPE_REFERENCE" {
+						result.ReturnTypes[id] = qualify(kotlinTypeName(child))
+						break
+					}
+				}
 				if enclosing := anonymousCallers[owner]; enclosing != "" && scope == owner {
 					result.References = append(result.References, Reference{Caller: enclosing, Target: id, Position: node.TextOffset})
 				}
@@ -278,23 +316,22 @@ func KotlinWithSource(root *ast.Node, content string) KotlinAnalysis {
 			}
 			if node.Type == "CALL_EXPRESSION" {
 				name := kotlinCallName(node)
-				arity := kotlinArity(node, "VALUE_ARGUMENT_LIST", "VALUE_ARGUMENT")
+				arity := kotlinCallArity(node)
 				if name != "" {
 					var target, receiverType string
 					super := false
 					if parent != nil && (parent.Type == "DOT_QUALIFIED_EXPRESSION" || parent.Type == "SAFE_ACCESS_EXPRESSION") && len(parent.Children) >= 2 && parent.Children[len(parent.Children)-1] == node {
-						receiver := parent.Children[0]
-						if receiver != nil {
-							switch receiver.Type {
-							case "REFERENCE_EXPRESSION":
-								receiverType = variables[receiver.Name]
-								if _, local := variables[receiver.Name]; !local {
-									receiverType = propertyTypes[kotlinPropertyID(kotlinQualifiedName(owner, receiver.Name))]
-								}
-							case "THIS_EXPRESSION":
-								receiverType = owner
-							case "CALL_EXPRESSION":
-								receiverType = qualify(kotlinCallName(receiver))
+						super = parent.Children[0] != nil && parent.Children[0].Type == "SUPER_EXPRESSION"
+						var chain []string
+						receiverType, chain = kotlinCallReceiver(parent.Children[0], owner, variables, qualify, propertyTypes)
+						if receiverType != "" && len(chain) > 0 {
+							result.Calls = append(result.Calls, KotlinCall{Owner: receiverType, Caller: caller, Signature: kotlinFunctionID(name, arity), Position: node.TextOffset, Chain: chain})
+							receiverType = ""
+						}
+
+						if receiverType == "" && kotlinLooksLikeType(name) {
+							if prefix := kotlinQualifiedExpressionName(parent.Children[0]); prefix != "" {
+								target = kotlinFunctionID(prefix+"."+name, arity)
 							}
 						}
 						if receiverType != "" && !super {
@@ -391,6 +428,88 @@ func kotlinArity(node *ast.Node, listType, itemType string) int {
 	return 0
 }
 
+func kotlinCallArity(node *ast.Node) int {
+	arity := kotlinArity(node, "VALUE_ARGUMENT_LIST", "VALUE_ARGUMENT")
+	for _, child := range node.Children {
+		if child != nil && child.Type == "LAMBDA_ARGUMENT" {
+			arity++
+		}
+	}
+	return arity
+}
+
+func kotlinLooksLikeType(name string) bool {
+	r, _ := utf8.DecodeRuneInString(name)
+	return unicode.IsUpper(r)
+}
+
+// A chain records calls whose result type must be resolved from other files.
+func kotlinCallReceiver(node *ast.Node, owner string, variables map[string]string, qualify func(string) string, properties map[string]string) (string, []string) {
+	if node == nil {
+		return "", nil
+	}
+	switch node.Type {
+	case "REFERENCE_EXPRESSION":
+		if typ, local := variables[node.Name]; local {
+			return typ, nil
+		}
+		if typ := properties[kotlinPropertyID(kotlinQualifiedName(owner, node.Name))]; typ != "" {
+			return typ, nil
+		}
+		if kotlinLooksLikeType(node.Name) {
+			return qualify(node.Name), nil
+		}
+	case "THIS_EXPRESSION":
+		return owner, nil
+	case "SUPER_EXPRESSION":
+		return owner, nil
+	case "CALL_EXPRESSION":
+		if name := kotlinCallName(node); kotlinLooksLikeType(name) {
+			return qualify(name), nil
+		}
+	case "DOT_QUALIFIED_EXPRESSION", "SAFE_ACCESS_EXPRESSION":
+		if len(node.Children) < 2 {
+			break
+		}
+		receiver, last := node.Children[0], node.Children[len(node.Children)-1]
+		if last == nil {
+			break
+		}
+		typ, chain := kotlinCallReceiver(receiver, owner, variables, qualify, properties)
+		if last.Type == "CALL_EXPRESSION" {
+			name := kotlinCallName(last)
+			if typ != "" {
+				return typ, append(chain, kotlinFunctionID(name, kotlinCallArity(last)))
+			}
+			if kotlinLooksLikeType(name) {
+				if prefix := kotlinQualifiedExpressionName(receiver); prefix != "" {
+					return prefix + "." + name, nil
+				}
+			}
+		}
+		if last.Type == "REFERENCE_EXPRESSION" && typ != "" && len(chain) == 0 {
+			return properties[kotlinPropertyID(kotlinQualifiedName(typ, last.Name))], nil
+		}
+	}
+	return "", nil
+}
+
+func kotlinQualifiedExpressionName(node *ast.Node) string {
+	if node == nil {
+		return ""
+	}
+	if node.Type == "REFERENCE_EXPRESSION" {
+		return node.Name
+	}
+	if node.Type == "DOT_QUALIFIED_EXPRESSION" && len(node.Children) == 2 {
+		left, right := kotlinQualifiedExpressionName(node.Children[0]), kotlinQualifiedExpressionName(node.Children[1])
+		if left != "" && right != "" {
+			return left + "." + right
+		}
+	}
+	return ""
+}
+
 func kotlinCallName(node *ast.Node) string {
 	for _, child := range node.Children {
 		if child != nil && child.Type == "REFERENCE_EXPRESSION" {
@@ -461,6 +580,10 @@ func kotlinHasModifier(node *ast.Node, modifier string) bool {
 // KotlinHierarchy resolves inherited calls and override relationships across files.
 func KotlinHierarchy(analyses map[string]KotlinAnalysis) []Reference {
 	classes := make(map[string]KotlinClass)
+	returns := make(map[string]string)
+	for _, analysis := range analyses {
+		maps.Copy(returns, analysis.ReturnTypes)
+	}
 	for _, analysis := range analyses {
 		for _, class := range analysis.Classes {
 			classes[class.ID] = class
@@ -531,7 +654,14 @@ func KotlinHierarchy(analyses map[string]KotlinAnalysis) []Reference {
 	}
 	for _, analysis := range analyses {
 		for _, call := range analysis.Calls {
-			class, exists := classes[call.Owner]
+			owner := call.Owner
+			for _, signature := range call.Chain {
+				owner = returns[kotlinQualifiedName(owner, signature)]
+				if owner == "" {
+					break
+				}
+			}
+			class, exists := classes[owner]
 			if !exists {
 				continue
 			}
@@ -544,7 +674,17 @@ func KotlinHierarchy(analyses map[string]KotlinAnalysis) []Reference {
 					}
 				}
 				if local {
+					if len(call.Chain) > 0 {
+						references = append(references, Reference{Caller: call.Caller, Target: kotlinQualifiedName(owner, call.Signature), Position: call.Position})
+					}
 					continue
+				}
+			}
+			if companion, ok := classes[owner+".Companion"]; ok && !call.Super {
+				for _, method := range companion.Methods {
+					if method == call.Signature {
+						references = append(references, Reference{Caller: call.Caller, Target: kotlinQualifiedName(companion.ID, method), Position: call.Position})
+					}
 				}
 			}
 			for _, ancestor := range ancestors(class) {
